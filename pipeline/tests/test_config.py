@@ -16,6 +16,7 @@ SETTING_NAMES = [
     "HISTORY_TRADING_DAYS",
     "WORLD_SEED",
     "HOLIDAYS_FILE",
+    "UNIVERSE_FILE",
     "OUT_DIR",
 ]
 
@@ -30,7 +31,7 @@ def test_defaults_work_without_a_env_file():
     settings = Settings(_env_file=None)
     assert settings.holidays_file.is_file()
     assert settings.out_dir == PIPELINE_DIR / "out"
-    assert (settings.history_start, settings.history_trading_days) == (date(2026, 6, 8), 126)
+    assert (settings.history_start, settings.history_trading_days) == (date(2026, 3, 9), 126)
     assert settings.snowflake_account is None
 
 
@@ -64,7 +65,7 @@ def test_the_env_example_loads_with_unset_optional_fields():
     settings = Settings(_env_file=PIPELINE_DIR / ".env.example")
     assert settings.snowflake_account is None
     assert settings.marketplace_db is None
-    assert (settings.history_start, settings.history_trading_days) == (date(2026, 6, 8), 126)
+    assert (settings.history_start, settings.history_trading_days) == (date(2026, 3, 9), 126)
     assert settings.world_seed == 20261207
 
 

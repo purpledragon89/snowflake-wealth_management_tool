@@ -58,9 +58,11 @@ def test_a_date_outside_the_file_raises_instead_of_guessing(calendar, day):
         calendar.is_trading_day(day)
 
 
-def test_the_spec_history_window_is_126_trading_days(calendar):
-    days = calendar.trading_days(date(2026, 6, 8), date(2026, 12, 4))
-    assert (len(days), days[0], days[-1]) == (126, date(2026, 6, 8), date(2026, 12, 4))
+def test_the_history_window_is_126_trading_days(calendar):
+    # 13 weeks behind the first plan's window, so every date keeps its weekday.
+    days = calendar.trading_days(date(2026, 3, 9), date(2026, 9, 4))
+    assert (len(days), days[0], days[-1]) == (126, date(2026, 3, 9), date(2026, 9, 4))
+    assert calendar.next_trading_day(days[-1]) == date(2026, 9, 8)  # after Labor Day
 
 
 def test_trading_days_edge_cases(calendar):
@@ -75,7 +77,7 @@ def test_trading_days_edge_cases(calendar):
 def test_the_configured_window_ends_on_the_spec_last_day(calendar):
     settings = Settings(_env_file=None)
     days = calendar.window(settings.history_start, settings.history_trading_days)
-    assert (len(days), days[-1]) == (126, date(2026, 12, 4))
+    assert (len(days), days[-1]) == (126, date(2026, 9, 4))
 
 
 def test_window_edge_cases(calendar):

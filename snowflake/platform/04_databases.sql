@@ -41,7 +41,8 @@ CREATE STAGE IF NOT EXISTS WEALTH.LANDING.DOCS_STAGE
   COMMENT = 'Investment policy statement PDFs. Server-side encryption, which AI_PARSE_DOCUMENT requires.';
 
 -- File formats. CSV columns are matched by header name, and INCLUDE_METADATA requires
--- accepting rows with the wrong number of fields (README: Bronze). Spaces are kept,
+-- ERROR_ON_COLUMN_COUNT_MISMATCH = FALSE (README: Bronze). A row with fewer fields than the
+-- header still fails its whole file, as the step 2 test shows. Spaces are kept,
 -- because some planted problems are leading spaces that silver must clean.
 -- CREATE adds a missing format, and ALTER puts its options back to what is written here.
 CREATE FILE FORMAT IF NOT EXISTS WEALTH.LANDING.CSV_WITH_HEADER TYPE = CSV;

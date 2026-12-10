@@ -344,6 +344,16 @@ Field-level schemas, sample records, volumes and the data-quality problems plant
 
 ### Caveats
 
+**Dates: the demo runs about three months behind the real calendar**
+
+- **Every source stops at the same date, and the demo treats that date as today.** The free Marketplace listing publishes with a one-quarter lag: on December 9, 2026, its latest close and its latest SEC filing were both from September 9, 2026. So the demo's today is the listing's latest date, and nothing in the warehouse is dated after it. That includes the closing prices and dividends from Yahoo Finance, which has current data but is never asked for a later date.
+- **Why not run on the real date.** December prices next to September filings would mislead: an advisor could see a stock react to news in a 10-K the assistant can't find yet. Running everything as of one date keeps every answer consistent with what was public on that date.
+- **The demo's today moves forward with the listing.** The listing appears to roll forward a day at a time, so the daily flow still adds one business date at a time. If it turns out to jump a quarter at once, the demo's today jumps with it, and the flow catches up the missed days in order.
+- **There are two clocks.** Business dates, prices, filings and every synthetic record follow the demo's calendar. Timestamps the platform writes itself, such as load times, the load audit, access history and Prefect's run history, are real. A file for business date September 10, 2026 shows a load time in December 2026.
+- **The history runs from March 9 to September 4, 2026,** 126 trading days, and the daily flow starts on September 8.
+- **"Latest" means latest as of the demo's date.** Apple's latest 10-K, for example, is the one for fiscal 2025, because its fiscal 2026 10-K was filed after September 9, 2026.
+- **A paid listing removes the lag.** The same rule would put the demo's today on the previous trading day.
+
 **Scale**
 
 - One Snowflake trial account on Enterprise Edition, in one region, with no replication or failover.
@@ -383,6 +393,7 @@ Field-level schemas, sample records, volumes and the data-quality problems plant
 
 **Assumptions to confirm on the trial account**
 
+- The free listing's lag rolls forward a day at a time, rather than jumping once a quarter (see Dates, above).
 - The free SEC listing includes risk-factor (Item 1A) and MD&A text. If it doesn't, those sections are pulled from SEC EDGAR instead, and that part of the pipeline is no longer zero-ETL.
 - The free price listing covers the four ETFs.
 - Whether Marketplace prices are split-adjusted.
@@ -564,14 +575,14 @@ The file name and row number together identify every bronze row, so a test can p
 For every file a `COPY` touches, the flow writes a row to `LOAD_AUDIT`: the file name, entity, business date, version, status, rows expected, rows loaded, the first error and the Prefect flow-run ID.
 
 - **Rejected files.** A file that can't be parsed is skipped whole and recorded as rejected. It stays on the stage where it arrived, the flow fails for that date, and the fix is a corrected version of the file, which loads normally. Nothing is moved or deleted.
-- **Truncated files.** `COPY` can't tell that a file is missing rows, because a file cut short still parses. So the flow compares the rows loaded with the rows expected and marks the file failed if they differ. Silver ignores every row from a file the audit doesn't mark as loaded, so a partial positions file can't understate AUM. Here the generator supplies the expected count. A real custodian supplies it in a control file or a trailer record.
+- **Truncated files.** `COPY` can't tell that a file is missing rows when it's cut at the end of a line, because the file still parses. (A file cut partway through a line ends in a short row, so it's rejected.) So the flow compares the rows loaded with the rows expected and marks the file failed if they differ. Silver ignores every row from a file the audit doesn't mark as loaded, so a partial positions file can't understate AUM. Here the generator supplies the expected count. A real custodian supplies it in a control file or a trailer record.
 
 ### Decisions
 
 | Decision | Alternatives considered | Why | Trade-off |
 |---|---|---|---|
 | **CSV columns are stored as text** | Typed columns; one `VARIANT` per row | A bad value, such as a date in the wrong format, loads with its row instead of getting the whole file rejected, and silver deals with it where it can be tested. A file is rejected only when it can't be parsed at all. | Numbers in bronze have to be cast before use, and type problems surface one layer later. |
-| **CSV columns are matched by header name** (`MATCH_BY_COLUMN_NAME`, with `PARSE_HEADER`) | Matching by position, through a transformation query | If a source reorders its columns, values still land in the right place. Matched by position, they'd land in the wrong columns without any error. Matching by name is also what lets `INCLUDE_METADATA` fill the four file columns. | With `INCLUDE_METADATA`, Snowflake requires CSV loads to accept rows with the wrong number of fields, so a short row loads with empty values instead of failing. Silver catches them. A column the table doesn't have is ignored. |
+| **CSV columns are matched by header name** (`MATCH_BY_COLUMN_NAME`, with `PARSE_HEADER`) | Matching by position, through a transformation query | If a source reorders its columns, values still land in the right place. Matched by position, they'd land in the wrong columns without any error. Matching by name is also what lets `INCLUDE_METADATA` fill the four file columns. | A row with fewer fields than the header fails its whole file, which is rejected, so one broken row holds back the whole file until a corrected version arrives. Matched by position, the short row could load with empty values instead. A column the table doesn't have is ignored. |
 | **JSON loads into one `VARIANT` column**, through a transformation query that adds the file columns | Splitting JSON into columns at load | Nested fields such as beneficiaries, and CRM fields that come and go, load without table changes. | Silver parses every field. A renamed field shows up as nulls, which silver's tests catch. |
 | **No schema evolution** | `ENABLE_SCHEMA_EVOLUTION` | A new upstream column can't enter Snowflake before anyone has looked at it. Masking works as a denylist, so a new column with sensitive values would be unprotected until it was tagged. The original file stays on the stage, so the column can be loaded later. | Someone has to notice a new column and add it on purpose. |
 | **Append-only by grant** | Append-only by convention | The ingest service can only insert into bronze, and the transform service can only read it. No pipeline role can update, delete or truncate bronze. | A bad load is fixed by loading a corrected version, never by editing rows. Removing rows takes an admin. |

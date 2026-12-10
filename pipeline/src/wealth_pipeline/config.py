@@ -26,11 +26,14 @@ class Settings(BaseSettings):
     svc_transform_key: Path = Path("~/.snowflake/keys/svc_transform.p8")
     marketplace_db: str | None = None
 
-    history_start: date = date(2026, 6, 8)
+    # 126 trading days, 2026-03-09 to 2026-09-04. The demo's today follows the Marketplace
+    # listing, about three months behind the real calendar (design plan, Decision 1).
+    history_start: date = date(2026, 3, 9)
     history_trading_days: int = Field(default=126, gt=0)
     world_seed: int = 20261207
 
     holidays_file: Path = REPO_DIR / "dbt" / "seeds" / "market_holidays.csv"
+    universe_file: Path = REPO_DIR / "dbt" / "seeds" / "universe.csv"
     out_dir: Path = PIPELINE_DIR / "out"
 
     @field_validator("snowflake_account", "marketplace_db", mode="before")
@@ -41,14 +44,14 @@ class Settings(BaseSettings):
             return stripped or None
         return value
 
-    @field_validator("svc_ingest_key", "svc_transform_key", "holidays_file", "out_dir", mode="before")
+    @field_validator("svc_ingest_key", "svc_transform_key", "holidays_file", "universe_file", "out_dir", mode="before")
     @classmethod
     def _reject_empty_path(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             raise ValueError("path cannot be empty")
         return value
 
-    @field_validator("svc_ingest_key", "svc_transform_key", "holidays_file", "out_dir")
+    @field_validator("svc_ingest_key", "svc_transform_key", "holidays_file", "universe_file", "out_dir")
     @classmethod
     def _expand_home(cls, path: Path) -> Path:
         return path.expanduser()

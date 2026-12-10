@@ -2,7 +2,7 @@
 
 Step 2 connects the Marketplace data, fetches real closing prices and dividends from Yahoo Finance, and builds the Python generators that Prefect runs to deliver the synthetic sources into bronze. This plan covers what each source is, how it gets into Snowflake, and what one record looks like at each stop: the file on the landing stage, the row in bronze, and the row that silver's staging view will make of it.
 
-Field definitions, volumes and the full list of planted problems are in [specs-data-sources.md](specs-data-sources.md). This plan doesn't repeat them. The samples here use the spec's dates. With closing prices fetched each day (Decision 1), the simulation runs on the real calendar, so the dates stay as they are.
+Field definitions, volumes and the full list of planted problems are in [specs-data-sources.md](specs-data-sources.md). This plan doesn't repeat them. The samples here still use the spec's December dates. Decision 1 moved the demo 13 weeks back, so each date moves back when the build step that generates it is built, and the spec moves in build step 15.
 
 ## What step 2 builds
 
@@ -25,25 +25,38 @@ Step 2 leaves out:
 
 ## Decisions to make first
 
-### 1. Closing prices are fetched from outside Snowflake, because the free listing runs a quarter behind
+### 1. The demo runs on the listing's date, about three months behind, with closing prices from Yahoo Finance
 
-**Decided 2026-12-09**, on one condition: the probe in Part A confirms the lag. If the free listing turns out to have yesterday's close, prices stay read in place and Part G is skipped.
+**Decided 2026-12-09, and revised the same day after the probe** (Part A, Results): the free listing's latest close and its latest filing were both 2026-09-09, 91 days behind. The first decision was option C alone, keeping the real calendar. Once the filings proved to lag the same quarter, the calendar moved back too (option A's calendar), and prices stayed with Yahoo (option C's source).
 
 The listing's Marketplace page says the free tier gives access to its core datasets "with a one-quarter (3-month) lag". The paid tier has no lag. The daily flow needs yesterday's real close each morning to value the custodian files, so on the free tier it can't run on the real calendar. The listing is titled "Snowflake Curated Data (Free)" on the Marketplace, and Snowflake's guides call it "Snowflake Public Data (Free)". The probe confirms that they're the same listing and finds the latest close.
 
 | Option | How it works | Trade-off |
 |---|---|---|
-| A. Run the simulation a fixed number of weeks behind the real calendar | One setting, `SIM_OFFSET_WEEKS`. The simulated today is the real today minus the offset. | Prices stay real and read in place, at no cost. But the demo shows data as of about August 2026, and every date in the spec and README moves back. If the lag jumps once a quarter instead of rolling daily, the offset has to cover that too. |
+| **A. Run the demo behind the real calendar (chosen for the calendar)** | The demo's today is the listing's latest date, read at the start of each run rather than set as a fixed offset, so a lag that jumps once a quarter is followed too. | Every date in the spec and README moves back 13 weeks. Prices could then be read in place, at no cost (but see below). |
 | B. Paid listing | Real closes through yesterday, still read in place | What a production build would do: no pipeline at all. It costs money, and it's unverified whether a trial account can buy a paid listing. |
-| **C. Fetch every close from an outside source (chosen)** | Each trading day, a Prefect task fetches the closes (Decision 7), lands them on the batch stage as a file, and the usual `COPY` path loads them into bronze. | The demo runs on today's calendar, with no offset. Prices are no longer read in place: they get a landing path, a bronze table and an outside source's terms. |
+| **C. Fetch every close from an outside source (chosen for prices)** | Each trading day, a Prefect task fetches the closes (Decision 7), lands them on the batch stage as a file, and the usual `COPY` path loads them into bronze. The fetcher is never asked for a date after the demo's today. | Prices are no longer read in place: they get a landing path, a bronze table and an outside source's terms. |
+
+**Why every source stops at the listing's date.** December prices next to September filings would mislead: an advisor could see a stock react to news in a 10-K the assistant can't find yet. Running everything as of one date keeps every answer consistent with what was public on that date. The README states it as the first caveat.
+
+**Why prices still come from Yahoo, now that the listing has every close the demo needs:**
+
+- **Dividends.** The listing has none, and real dividends come with Yahoo's prices (Decision 3). Reading prices from the listing would still leave a Yahoo fetch for dividends, with `BRK.B` in one source and `BRK-B` in the other.
+- **What "close" means.** The listing's only close is `Post-Market Close`, which may be the price at the end of after-hours trading, not the 4:00 p.m. closing auction. That's unverified, and custodians value positions at the official close.
+- **It's built and tested,** and one source means one definition of close and one split treatment.
+- **The trade-off:** two outside dependencies, Yahoo and the listing, where reading in place would have one. A paid listing would remove both the lag and the fetch.
+
+**The demo's today** is the latest date of SPY's close in the listing, read by the transform service at the start of each run. One place defines it, and every model that would otherwise use `CURRENT_DATE()` uses it instead (build step 6). Timestamps the platform writes itself, such as `_loaded_at`, the load audit and access history, stay real, so there are two clocks.
+
+**The history window moves back 13 weeks,** to 2026-03-09 through 2026-09-04, which is still 126 trading days, and keeps every date's weekday. The daily flow starts on 2026-09-08, after Labor Day. The spec's dates move by hand, not by a straight 91-day shift, which can land on a holiday: 2026-12-07 would become 2026-09-07, Labor Day.
 
 **Every close comes from the one outside source, not only the latest quarter.** A split source (the Marketplace for older history, the outside source for recent days) would mean two definitions of "close", two ticker formats and two split treatments, with a seam where they meet. With one source there's nothing to reconcile.
 
-**The Marketplace keeps the SEC filings.** A quarter's lag matters much less for filings: the risk-language comparison is year over year, and most of the 100 companies file their 10-K in February or March. The companies whose fiscal years end mid-year, such as Apple and Microsoft, show their previous 10-K until the listing catches up. The probe checks whether the lag applies to filings at all.
+**The Marketplace keeps the SEC filings.** The probe found that they lag the same quarter as the prices, which is what moved the demo's calendar. On the demo's date, every filing the listing has was public.
 
 **The fetch runs in Prefect, not inside Snowflake.** In production, a firm would license its prices. It would read them from a paid listing, or have a Python procedure call the vendor's API through an external access integration, with the key in a Snowflake secret and a network rule that allows only the vendor's host. Trial accounts don't offer external network access, so the fetch runs in Prefect on my machine. The fetcher's only output is a file on the batch stage, so changing the source or moving the fetch into Snowflake later changes nothing downstream.
 
-How to defend it: the Marketplace is used where its freshness fits (filings), and an audited landing path where it doesn't (daily closes).
+How to defend it: every answer is as of one date, the latest the licensed listing covers. Prices go through an audited landing path because they come with dividends and a known definition of close, and the README says the demo runs three months behind.
 
 ### 2. When the restated positions file arrives
 
@@ -86,13 +99,13 @@ For each note the generator picks for planted PII (about one in ten), the prompt
 - **No sign-up and no key,** so no secret sits on my machine for it.
 - **Tickers in the universe's format.** Yahoo writes Berkshire as `BRK-B`, so the universe needs no `provider_ticker` column.
 - **Dividends and splits with the prices.** One `yf.download` call with `actions=True` returns all three.
-- **Light use.** A download makes about one request per ticker, so each day costs about 104 requests, and the six-month backfill about the same.
+- **Light use.** A download makes about one request per ticker, so each day costs about 103 requests, and the six-month backfill about the same.
 
 **What it costs, and how the plan handles each:**
 
 | Cost | Handling |
 |---|---|
-| **Not unlimited.** Yahoo publishes no rate limits and throttles by IP address, and yfinance raises `YFRateLimitError` when that happens. | About 104 requests a day is light use. A throttled fetch waits and retries, like an unpublished close (Part G). |
+| **Not unlimited.** Yahoo publishes no rate limits and throttles by IP address, and yfinance raises `YFRateLimitError` when that happens. | About 103 requests a day is light use. A throttled fetch waits and retries, like an unpublished close (Part G). |
 | **Unofficial.** Yahoo can change its endpoints at any time, and yfinance has broken and been patched several times. Current releases depend on `curl_cffi` to keep working. | The version is pinned in `uv.lock`. A break shows up as the fetch step failing, never as wrong data, and the fix is upgrading the pinned version. If yfinance stops working for good, Massive's free plan is the fallback. Its terms allow personal use and it needs a key. Switching changes only the fetcher and the staging views. |
 | **`auto_adjust` now defaults to `True`,** which replaces Close with a dividend-adjusted price | The fetcher always passes `auto_adjust=False`, and a pytest checks that it does. |
 | **Yahoo's Close is split-adjusted,** even with `auto_adjust=False` | Decision 8 |
@@ -136,7 +149,7 @@ How a date is read:
 - **Unscheduled closures** are added by hand. The NYSE's national day of mourning on January 9, 2025 is an example. Until the row is added, that date looks like a trading day with no data, so the flow retries and then fails, and a person adds the row. It fails loudly, never silently.
 - **Why a file and not a package** such as `exchange_calendars`: a package's holidays change with its version. The file can be read in the repo and in Snowflake, and SQL tests can join to it.
 - **The streaming producer** uses the same file to stop ticks at an early close.
-- **Tests:** every row is a weekday, no date repeats, and each year has at least nine closures. 2028 has nine, because New Year's Day falls on a Saturday. Against the data: every trading day in the window has 104 closes, and no close falls on another date.
+- **Tests:** every row is a weekday, no date repeats, and each year has at least nine closures. 2028 has nine, because New Year's Day falls on a Saturday. Against the data: every trading day in the window has 103 closes, and no close falls on another date.
 
 ## Order of work
 
@@ -150,7 +163,7 @@ If time runs short, cut notes to about 300, give each household one statement ve
    1. Go to Marketplace and search for "Snowflake Curated Data (Free)". A guide gives the listing ID as `GZTSZ290BV255`.
    2. Select **Get** and accept the terms.
    3. Keep the default database name and note it. The SQL form, `CREATE DATABASE … FROM LISTING`, works only after the terms are accepted, and accepting them may need Snowsight, so the first time is done by hand.
-2. **`08_marketplace.sql`**, run as ACCOUNTADMIN, checks that the database exists and runs `GRANT IMPORTED PRIVILEGES ON DATABASE <db> TO ROLE TRANSFORM_SERVICE`. Only the transform service reads it, through dbt sources. Everyone else reads the silver copies (`FILINGS`, `FILING_CHUNKS`).
+2. **`08_marketplace.sql`**, run as ACCOUNTADMIN, checks that the database (`SNOWFLAKE_CURATED_DATA_FREE`) exists and runs `GRANT IMPORTED PRIVILEGES ON DATABASE <db> TO ROLE TRANSFORM_SERVICE`. Only the transform service reads it, through dbt sources. Everyone else reads the silver copies (`FILINGS`, `FILING_CHUNKS`).
 3. **Probe.** These queries print `INFO:` lines and record their results in this plan. The first row is the gate for Decision 1. The checks on ETFs, share classes, splits and the meaning of "close" now run against yfinance (Part G). They'd come back here only if the listing turned out to be current.
 
 | Question | How |
@@ -168,7 +181,20 @@ FROM <db>.<schema>.STOCK_PRICE_TIMESERIES
 WHERE ticker = 'SPY' AND variable_name = 'Post-Market Close';
 ```
 
-**Filing text is one block per report.** A guide says the text table holds each report's full text, stripped of HTML. So silver finds Item 1A and Item 7 (MD&A) with a regular expression. A 10-K's table of contents also names each item, so the rule takes the longest span from an item heading to the next item heading. A test checks that every 10-K yields both sections, with a minimum length.
+### Results, 2026-12-09
+
+Run with `snowflake/tests/probe_marketplace.sql`, read-only, as ACCOUNTADMIN.
+
+- **The database** is `SNOWFLAKE_CURATED_DATA_FREE`, schema `PUBLIC_DATA_FREE`, 372 views. It's the listing Snowflake's guides call "Snowflake Public Data (Free)": its origin is `CYBERSYN.MARKETPLACE_PUBLIC_DATA_FREE`.
+- **The gate:** the latest close for SPY, AAPL and `BRK.B` is 2026-09-09, 91 days behind. Prices come from yfinance (Decision 1).
+- **Filings lag the same quarter.** `SEC_CORPORATE_REPORT_INDEX` and `SEC_CORPORATE_REPORT_ITEM_ATTRIBUTES` both end at 2026-09-09. Apple's latest 10-K in the listing is FY2025, filed 2025-10-31; the FY2026 one filed in late October 2026 isn't there yet. So the year-over-year comparison for Apple is FY2025 against FY2024. (`SEC_REPORT_INDEX`, a different dataset, runs to 2026-11-30.)
+- **Filing text comes split by item, for most companies.** `SEC_CORPORATE_REPORT_ITEM_ATTRIBUTES` has one row per item, with `ITEM_NUMBER` such as `PART I, Item 1A` and `PART II, Item 7`, `ITEM_TITLE`, and the text as `PLAINTEXT_CONTENT` and `HTML_CONTENT`. Apple's Item 1A runs about 68,000 characters and Item 7 about 93,000. Across the universe's 99 companies, the last two 10-Ks of 85 have both items at a useful length. The other 14 need a decision in the filings step:
+  - **Seven put sections in an exhibit.** JPM, USB, WFC, BNY, IBM, CVX and DE have an Item 7 of 77 to 284 characters, and USB, WFC and BNY an Item 1A that short too: a cross-reference to the annual report filed as an exhibit, which this table doesn't hold.
+  - **Six have only one 10-K since 2024 in the item table:** GE, INTC, MCD, C, MS and COP. Some of their Item 7s run to millions of characters, which looks like a split that swallowed the rest of the filing.
+  - **ExxonMobil changed CIK.** It reorganized under a holding company on 2026-07-01 (an 8-K12B). `COMPANY_INDEX` gives the new CIK, 0002115436, but every 10-K so far is under the old one, 0000034088. Joining XOM to its filings needs a predecessor mapping, like the ticker aliases.
+  - **The options,** for the filings step: find the items in the full text with a regular expression for these 14 only, fetch the exhibit from EDGAR, or leave them out of the risk-language comparison and say so. Silver's test checks every 10-K for both items with a minimum length, so the gaps show up as failures, not as silently empty answers.
+- **Share classes are written two ways in the same listing.** The price view writes `BRK.B`; `COMPANY_INDEX` writes `BRK-B`, like Yahoo and the universe. The CIK lookup matches the universe's ticker as it is, on US exchanges only, because other exchanges reuse tickers such as `ABT` and `MRK`.
+- **The columns** of the views silver will read: `SEC_CORPORATE_REPORT_INDEX` (`CIK`, `COMPANY_NAME`, `ADSH`, `FILED_DATE`, `FORM_TYPE`, `FISCAL_PERIOD`, `FISCAL_YEAR`), `SEC_CORPORATE_REPORT_ITEM_ATTRIBUTES` (as above, plus `CIK`, `ADSH`, `FILED_DATE`, `FORM_TYPE`, `FISCAL_YEAR`), and `COMPANY_INDEX` (`COMPANY_ID`, `COMPANY_NAME`, `CIK`, `PRIMARY_TICKER`, `PRIMARY_EXCHANGE_CODE`, among others).
 
 ## Part B: Snowflake objects (`snowflake/`)
 
@@ -247,7 +273,7 @@ COPY INTO WEALTH.BRONZE.CRM_CLIENTS (raw, _file_name, _file_row_number, _file_la
 
 | Column | Type | Sample |
 |---|---|---|
-| `file_name` | VARCHAR | `custodian/positions/2026-12-07/positions_2026-12-07_v1.csv.gz` |
+| `file_name` | VARCHAR | `custodian/positions/2026-12-07/positions_2026-12-07_v1.csv.gz`: the path within the stage, as the manifest and `METADATA$FILENAME` write it. COPY's result puts the stage's name in front (`batch_stage/custodian/...`), which the flow strips. |
 | `source`, `entity` | VARCHAR | `custodian`, `positions` |
 | `business_date` | DATE | 2026-12-07 |
 | `file_version` | NUMBER | 1 |
@@ -258,7 +284,13 @@ COPY INTO WEALTH.BRONZE.CRM_CLIENTS (raw, _file_name, _file_row_number, _file_la
 | `flow_run_id` | VARCHAR | Prefect's flow-run ID |
 | `audited_at` | TIMESTAMP_TZ | 2026-12-08 07:05:31 -07:00 |
 
-A rerun that finds every file already loaded gets "0 files processed" from COPY and writes no audit rows. A date is complete when every file in its manifest has a `LOADED` row.
+A date is complete when every file in its manifest has a `LOADED` row.
+
+COPY reports each file it was given, with one of three statuses (step 2 test, 2026-12-09):
+
+- **`LOADED`:** the flow writes `LOADED`, or `TRUNCATED` if the rows loaded differ from the rows expected. A header-only file is `LOADED` with 0 rows.
+- **`LOAD_FAILED`:** the flow writes `REJECTED` with `first_error`. Load history doesn't record the file, so a rerun tries it again.
+- **`LOAD_SKIPPED`,** with the error "File was loaded before.": a rerun of a file that already loaded. `errors_seen` is 1, so the flow goes by the status, not the error count. If the file already has a `LOADED` row, the flow writes nothing. If it has none, because an earlier run stopped between COPY and the audit, the flow counts that file's rows in bronze through the transform connection and writes `LOADED` or `TRUNCATED` from the count. Bronze keeps the rows for good, while COPY's history lasts only 14 days.
 
 ### Mappings
 
@@ -290,6 +322,8 @@ pipeline/                      uv project: prefect 3, snowflake-connector-python
   src/wealth_pipeline/
     config.py                  settings from .env: account, key paths, WORLD_SEED, scale
     trading_calendar.py        trading days and close times from dbt/seeds/market_holidays.csv (Decision 9)
+    delivery.py                how every source writes files: stage path, gzip with a fixed
+                               header, atomic writes, and the manifest, written last
     market.py                  fetches a date's prices, dividends and splits with yfinance;
                                writes their files (Part G)
     rng.py                     seeded random generators (below)
@@ -351,7 +385,7 @@ daily_batch(business_date)    also runnable by hand for one date
                                   no prices yet, retries 8 times, 30 minutes apart
   2 load_market       ingest      PUT, then COPY and audit the two market files
   3 record_closes     transform   dbt build --select stg_yahoo__prices stg_yahoo__actions prices_daily
-                                  --vars through_date; fails unless all 104 closes were recorded,
+                                  --vars through_date; fails unless all 103 closes were recorded,
                                   or if a universe ticker split
   Then the synthetic sources:
   4 replay            transform   reads PRICES_DAILY and the dividends (and later STREAM_TRADES);
@@ -452,17 +486,17 @@ QUALIFY COUNT(*) OVER (PARTITION BY l._business_date) = (SELECT COUNT(*) FROM {{
 - **CSV loading:**
   - A test file whose columns are in a different order lands in the right columns.
   - A bad date still loads, as text.
-  - A short row loads with empty values.
-- **Skipped files:** a corrupt gzip file and a malformed JSON file are each skipped whole and reported as `LOAD_FAILED`.
+  - A row with fewer fields than the header gets its whole file skipped, the full rows too.
+- **Skipped files:** a corrupt gzip file and a malformed JSON file are each skipped whole. COPY reports them as `LOAD_FAILED`, which the flow records in `LOAD_AUDIT` as `REJECTED`.
 - **JSON loading:** a JSON file loads into `raw` with all four file columns filled.
-- **Reruns:** a second COPY of the same files loads nothing.
+- **Reruns:** a second COPY of the same files loads nothing and reports each as `LOAD_SKIPPED`.
 - **Header-only files:** a file with only its header row loads as `LOADED` with 0 rows, which is the usual flags day.
 - **Mappings:** every demo user has a mapping row, and each table's row count matches the spec.
 - **After the backfill:**
   - Every manifest file has a `LOADED` audit row.
   - No `_file_name` and `_file_row_number` pair repeats.
   - Each entity's row counts are within 10% of the spec's targets.
-  - `PRICES_DAILY` has 104 closes on every trading day in the window, by `MARKET_HOLIDAYS`, and none on any other date.
+  - `PRICES_DAILY` has 103 closes on every trading day in the window, by `MARKET_HOLIDAYS`, and none on any other date.
   - Every price row's own date equals the business date in its file name.
   - Every close is within 0.0001 of a whole cent, and none moves more than 40% from the previous trading day (Decision 8).
   - No universe ticker has a split in the window.
@@ -481,7 +515,7 @@ QUALIFY COUNT(*) OVER (PARTITION BY l._business_date) = (SELECT COUNT(*) FROM {{
   - A missing ticker on a trading day raises a retryable error and writes no file.
   - A rate-limit error waits and retries.
   - A date whose files are already on the stage makes no request.
-- **A live smoke test**, run only when asked (`pytest -m live`): one past trading day returns closes for all 104 tickers, including the four ETFs and `BRK-B`, and a dividend known to fall in the window appears.
+- **A live smoke test**, run only when asked (`pytest -m live`): one past trading day returns closes for all 103 tickers, including the four ETFs and `BRK-B`, and a dividend known to fall in the window appears.
 
 - **Determinism:**
   - Generating a date twice gives byte-identical files.
@@ -504,15 +538,23 @@ Marketplace samples show the expected columns with illustrative values. Part A's
 A CSV in the repo, loaded by `dbt seed`. It has no stage file and no bronze table.
 
 ```text
-# dbt/seeds/universe.csv
+# dbt/seeds/universe.csv (built 2026-12-09; source shortened here)
 ticker,cik,company_name,security_type,asset_class,share_class_note,source,as_of
-AAPL,0000320193,Apple Inc.,EQUITY,US_EQUITY,,S&P 100 constituents,2026-12-01
-GOOGL,0001652044,Alphabet Inc.,EQUITY,US_EQUITY,Class A held; Class C (GOOG) not held,S&P 100 constituents,2026-12-01
-BRK-B,0001067983,Berkshire Hathaway Inc.,EQUITY,US_EQUITY,Class B held; Class A not held,S&P 100 constituents,2026-12-01
-AGG,,iShares Core US Aggregate Bond ETF,ETF,BOND,,Benchmark and model portfolio ETF,2026-12-01
+AAPL,0000320193,Apple Inc.,EQUITY,US_EQUITY,,"S&P 100 on 2026-09-09: Wikipedia revision 1374089400, ...",2026-09-09
+GOOGL,0001652044,Alphabet Inc.,EQUITY,US_EQUITY,Class A held; Class C (GOOG) not held,"S&P 100 on 2026-09-09: ...",2026-09-09
+BRK-B,0001067983,Berkshire Hathaway Inc.,EQUITY,US_EQUITY,Class B held; Class A not held,"S&P 100 on 2026-09-09: ...",2026-09-09
+AGG,,iShares Core US Aggregate Bond ETF,ETF,BOND,,Benchmark and model portfolio ETF,2026-09-09
 ```
 
-Yahoo writes share classes with a hyphen, as the universe does, so the same ticker works for prices. The yfinance probe confirms it (Part G). In `SILVER.UNIVERSE`, the same values are typed (`as_of` is a `DATE`). The S&P page shows only the top holdings, so the full list comes from a maintained public list, checked against S&P. CIKs come from the Marketplace's company index. An ETF's `cik` is empty because it files no 10-K.
+Yahoo writes share classes with a hyphen, as the universe does, so the same ticker works for prices. The yfinance probe confirms it (Part G). In `SILVER.UNIVERSE`, the same values are typed (`as_of` is a `DATE`). An ETF's `cik` is empty because it files no 10-K. `pipeline/src/wealth_pipeline/universe.py` reads the same file for the fetcher and checks it.
+
+**How it was built, on 2026-12-09.** The S&P page shows only the top holdings, so the list comes from a maintained public one, checked against S&P:
+
+- **The list:** the Wikipedia S&P 100 article as it stood at the end of 2026-09-09, revision 1374089400: 101 tickers, Alphabet's two classes included. Its table says "as of 2025-09-22" and carries an out-of-date warning, so every change recorded in its edit history since then was checked against S&P Dow Jones Indices' own announcements: UBER for CHTR (2025-09-22), MU, LRCX, AMAT and GEV for PYPL, AIG, MET and TGT (2026-03-23), BK renamed BNY (2026-05-21), and HONA for HON (2026-06-29 and 30). December 2025 had no S&P 100 change. S&P announced the September rebalance on 2026-09-04, effective 2026-09-21, so NKE, SPG and CL are still in, and DELL, PANW, ANET and SNDK aren't.
+- **Not a second list.** iShares' holdings file for its S&P 100 ETF, OEF, would have been the independent check, but its site returns a page instead of the file to scripts.
+- **Left out:** GOOG, because one class per company is held, and HONA, Honeywell Aerospace, a member on 2026-09-09 whose first close on Yahoo is 2026-06-15, inside the history window. That leaves 99 companies and the four ETFs, 103 tickers.
+- **BNY** has closes for the whole window on Yahoo under its new ticker, so the rename needs nothing for prices. A custodian file from before 2026-05-21 could still say `BK`, which is what the ticker aliases are for.
+- **CIKs** come from `COMPANY_INDEX`, US exchanges only: one per company. XOM's is its new holding company's (Part A, Results).
 
 ### 2. Closing prices, dividends and splits (Yahoo Finance, through landing)
 
@@ -527,7 +569,7 @@ ticker,price_date,open,high,low,close,adj_close,volume
 AAPL,2026-12-07,229.11000061035156,233.02000427246094,228.64999389648438,231.17999267578125,230.4199981689453,41235812
 ```
 
-`yahoo/actions/2026-12-07/actions_2026-12-07_v1.csv.gz` lists every dividend and split for universe tickers dated within the ten trading days through 2026-12-07, as Yahoo showed them that day. Most days it has a few dividends, and on many it has only its header row.
+`yahoo/actions/2026-12-07/actions_2026-12-07_v1.csv.gz` lists every dividend, split and fund capital gain for universe tickers dated within the ten trading days through 2026-12-07, as Yahoo showed them that day. `action_type` is `DIVIDEND`, `SPLIT` or `CAPITAL_GAIN`; only funds, such as the ETFs, have capital gains. Most days it has a few dividends, and on many it has only its header row. How the ledger treats a capital gain is open: paying it like a dividend is the likely answer, decided in build step 8.
 
 ```text
 ticker,action_date,action_type,value
@@ -561,14 +603,13 @@ The test that `price_date` equals `_business_date` catches a file written under 
 ### 3. SEC filings (Marketplace, read in place)
 
 ```text
-SEC_REPORT_INDEX (expected)
-CIK        | COMPANY_NAME | ADSH                 | FORM_TYPE | FILED_DATE | FISCAL_YEAR | FISCAL_PERIOD | PERIOD_END_DATE
-0000320193 | Apple Inc.   | 0000320193-25-000079 | 10-K      | 2025-10-31 | 2025        | FY            | 2025-09-27
+SEC_CORPORATE_REPORT_INDEX (from the probe)
+CIK        | COMPANY_NAME | ADSH                 | FILED_DATE | FORM_TYPE | FISCAL_PERIOD | FISCAL_YEAR
+0000320193 | APPLE INC    | 0000320193-25-000079 | 2025-10-31 | 10-K      | Q4            | 2025
 
-SEC_REPORT_TEXT_ATTRIBUTES (expected)
-CIK        | ADSH                 | VALUE
-0000320193 | 0000320193-25-000079 | "... Item 1A. Risk Factors  The following risks could materially affect
-                                    the Company's business ... Item 1B. Unresolved Staff Comments ..."
+SEC_CORPORATE_REPORT_ITEM_ATTRIBUTES (from the probe; the text's length, not the text)
+CIK        | ADSH                 | ITEM_NUMBER     | ITEM_TITLE   | PLAINTEXT_CONTENT
+0000320193 | 0000320193-25-000079 | PART I, Item 1A | Risk Factors | 67,946 characters
 ```
 
 With a three-month lag, a 10-K filed in late October isn't visible until about February, so "two fiscal years" means the two most recent the listing has. Silver builds `FILINGS`, and `FILING_CHUNKS` with one row per passage of about 512 tokens. That comes with the AI step.
@@ -811,18 +852,32 @@ There's no sign-up and no key. One step comes first: add `pipeline/out/` to `.gi
 
 ### Probe
 
-A short script, `pipeline/probe_market.py`, makes one download of the window for the 104 tickers, about 104 requests, and prints its findings, which are recorded in this plan.
+**In two parts, so the six-month download happens once, through a finished intake.** A small probe first, to learn yfinance's real table and fit the fetcher to it. Then, in build step 5, the one six-month download for the 103 tickers goes through the fetcher, and a check script reads the files it wrote before anything is uploaded. The questions below are answered from those files.
 
 | Question | How |
 |---|---|
 | ETF coverage | SPY, QQQ, EFA and AGG have closes |
 | How share classes are written | `BRK-B` returns closes |
-| Ticker coverage | All 104 tickers have a close on every trading day in the window, by the holiday file |
+| Ticker coverage | All 103 tickers have a close on every trading day in the window, by the holiday file |
 | What "close" means | Compare AAPL's and SPY's Close on one date with the official closing price the listing exchange publishes for that date. A difference of a cent or more means Close isn't the closing auction price, and the caveats say so. |
 | Dividend adjustment | With `auto_adjust=False`, Close and Adj Close differ before a dividend in the window, which shows that Close isn't dividend-adjusted |
 | When a day's close appears | Fetch the same day at about two hours after the close, and again at 07:00 Mountain the next morning |
 | Splits in the window | The download's actions. Any universe company that split is dropped (Decision 8). |
 | Dividends | For three payers, the ex-dividend dates and amounts match what the companies announced |
+
+### Small probe, 2026-12-09
+
+One download of AAPL, `BRK-B`, SPY and JNJ from 2026-11-16 to 2026-12-08, about four requests, kept in the scratch folder, never in the repo. A second download of AAPL and a made-up ticker showed what a failed ticker looks like.
+
+| Question | Finding |
+|---|---|
+| Table shape | Column levels `Ticker` and `Price`, one group per ticker. The index is dates at midnight, with no time zone, exactly the 16 trading days in the holiday file: no row on Thanksgiving, a row on the early close. |
+| Fields | Open, High, Low, Close, Adj Close, Volume, Dividends, Stock Splits. **SPY, a fund, also has Capital Gains,** which stocks don't. The fetcher records any as `CAPITAL_GAIN` actions. |
+| Types | Prices are float64 with float noise, all within 0.003 cents of a whole cent. Volume is int64. |
+| `BRK-B` | Returns closes under that ticker |
+| Dividend adjustment | JNJ's 1.34 dividend on 2026-11-24 appears, and its Adj Close differs from Close only before that date. With `auto_adjust=False`, Close isn't dividend-adjusted. |
+| A failed ticker | yfinance doesn't raise. It logs "possibly delisted; no timezone found" and returns that ticker's six price columns all empty, with no Dividends or Stock Splits. The fetcher counts it as missing and stops. |
+| End to end | The fetcher, fed the saved table, wrote seven days to a scratch folder. Each prices file had four rows, JNJ's dividend appeared in every actions file whose window covers 2026-11-24, and a rerun made no request. |
 
 ### How `fetch_market` works, for one business date
 
@@ -830,15 +885,15 @@ A short script, `pipeline/probe_market.py`, makes one download of the window for
 2. **Only closed days are fetched.** Before two hours after the day's close, 4:00 p.m. Eastern or the early-close time, the flow waits without an error.
 3. **Each date is fetched once.** If the date's two files are already on the stage or in `pipeline/out/`, nothing is requested, so a rerun uses the same files. A value Yahoo corrects later is ignored, which matches the README's rule that recorded closes never change.
 4. **One download covers the ten trading days through the date,** so a dividend is seen on its ex-dividend date or up to nine trading days later, always before its pay date (Decision 3): `yf.download(tickers, start=..., end=..., interval="1d", auto_adjust=False, actions=True, repair=False, group_by="ticker", progress=False)`. `repair=False` keeps the file as Yahoo sent it. The 40% test catches bad values in silver (Decision 8).
-5. **Only complete responses land.** Every universe ticker must have a close for the date. If any is missing, or Yahoo rate-limits the request, the fetch raises a retryable error and writes nothing, so the retry downloads again. Writing a partial file would record the date as fetched, and it would never be fetched again. After eight retries, 30 minutes apart, the flow fails and the date waits for a person.
+5. **Only full days land, in date order.** A day is full when every universe ticker has a close and a volume above zero. A ticker Yahoo returns empty, or a placeholder bar with no trading, makes the day incomplete. The fetch writes the full days before the first incomplete one, then raises a retryable error naming the day and the missing tickers, so no day is ever written with a ticker missing. Writing a partial day would record it as fetched, and it would never be fetched again. A rate limit raises the same error. The flow passes the first history date through the business date, and delivered days cost nothing, so each retry and each later run picks up at the first day not yet delivered. After eight retries, 30 minutes apart, the flow fails and the date waits for a person.
 6. **Two files are written:**
    - **The prices file** holds the date's closes only.
-   - **The actions file** holds every dividend and split in the ten-day window, header-only if there are none, so a missing file is never mistaken for a day without events.
+   - **The actions file** holds every dividend, split and fund capital gain in the ten-day window, header-only if there are none, so a missing file is never mistaken for a day without events.
    - **Both are written the way the generators write theirs:** sorted, gzip with a fixed header, numbers written in full so nothing is rounded, and `_v1` in the name. The manifest records each file's row count for the load audit.
 
 **The backfill** makes one download for the 126 days plus the nine trading days before them, which fill the first date's window, then writes it out by date: a prices file and an actions file for each date. Everything in it was already published, so every dividend counts as seen on its ex-dividend date.
 
-**Each day** costs one download, about 104 requests.
+**Each day** costs one download, about 103 requests.
 
 ## Docs to update once the decisions are made
 
@@ -856,9 +911,12 @@ A short script, `pipeline/probe_market.py`, makes one download of the window for
   - **Assumptions to confirm:** remove the free listing's ETF coverage, split adjustment and next-morning publishing. Add that Yahoo has a day's closes by 07:00 Mountain the next morning, and that yfinance keeps working. If it stops, the fetch fails, and Massive's free plan is the fallback (Decision 7).
 - **README, Load audit:** correct the claim that the audit doesn't reveal flag days (Decision 5).
 - **README, Getting started:** add step 2: the listing, `run_step2.sh`, the Prefect server and `first_run`.
+- **README, dates (Decision 1):** the Dates caveat is written (2026-12-09). Still to change: the Company universe's "as published in December 2026" and the Scale caveat's copy of it, the survivorship paragraph's "two years", and the streaming producer's default business date, which becomes the demo's today.
+- **README, the universe:** 99 companies, not 100, as of 2026-09-09, with HONA left out and why; 103 securities in Streaming's tick rate; and the filing-coverage gaps for 14 companies, once the filings step decides what to do about them.
 - **Spec:**
+  - Every date moves back 13 weeks, picked by hand so none lands on a holiday (Decision 1).
   - §2–3: closes come from Yahoo Finance with the columns in Part F, and the volume is 126 trading days, not the two years it says now. Nothing needs prices older than the six months of history.
-  - Add the actions file (dividends and splits) and the holiday seed as sources.
+  - Add the actions file (dividends, splits and fund capital gains) and the holiday seed as sources.
   - Add when v2 of the restated file arrives (Decision 2).
   - Add the `{{PII}}` approach to notes (Decision 6).
   - Replace the Marketplace filing expectations with the real columns from the probe.
