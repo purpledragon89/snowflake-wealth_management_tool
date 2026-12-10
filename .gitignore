@@ -1,0 +1,25 @@
+# Secrets: never commit credentials or private keys
+.env
+.env.*
+!.env.example
+*.p8
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Generated and fetched data: synthetic PII and real prices, which the repo must not publish
+pipeline/out/
+
+# dbt
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+
+# OS
+.DS_Store
