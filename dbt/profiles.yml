@@ -1,0 +1,22 @@
+# dbt connects as the transform service, with its key pair. Nothing secret is in this file: the
+# account and the key's path come from the environment, which the pipeline sets from
+# pipeline/.env (wealth_pipeline.dbt_runner). To run dbt by hand from dbt/:
+#   export SNOWFLAKE_ACCOUNT=<orgname>-<accountname>
+#   export SVC_TRANSFORM_KEY=$HOME/.snowflake/keys/svc_transform.p8   # a full path; ~ isn't expanded
+#   export MARKETPLACE_DB=SNOWFLAKE_CURATED_DATA_FREE
+#   uv run --project ../pipeline dbt build --profiles-dir . --vars '{through_date: 2026-09-04}'
+wealth:
+  target: transform
+  outputs:
+    transform:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: SVC_TRANSFORM
+      role: TRANSFORM_SERVICE
+      authenticator: snowflake_jwt
+      private_key_path: "{{ env_var('SVC_TRANSFORM_KEY') }}"
+      warehouse: TRANSFORM_WH
+      database: WEALTH
+      schema: SILVER
+      threads: 4
+      query_tag: wealth_dbt

@@ -1,0 +1,48 @@
+# The wealth warehouse's dbt project. It runs as the transform service (profiles.yml).
+# Step 2 builds the seeds, the two market data staging views, PRICES_DAILY and DEMO_TODAY.
+# Silver's other models come with step 3 (design plan, Part D).
+name: wealth
+version: "1.0.0"
+config-version: 2
+profile: wealth
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: target
+clean-targets: [target, dbt_packages]
+
+flags:
+  send_anonymous_usage_stats: false
+
+vars:
+  # The first trading day of history (design plan, Decision 1). The completeness test checks
+  # PRICES_DAILY from here.
+  history_start: "2026-03-09"
+  # The last business date PRICES_DAILY may record. The flow passes it on every run
+  # (record_closes); with no value, nothing is recorded.
+  through_date: null
+
+models:
+  wealth:
+    +persist_docs:
+      relation: true
+      columns: true
+    staging:
+      +schema: silver
+      +materialized: view
+    silver:
+      +schema: silver
+      +materialized: table
+    gold:
+      +schema: gold
+    aml:
+      +schema: aml
+    ai:
+      +schema: ai
+
+seeds:
+  wealth:
+    +schema: silver
+    +quote_columns: false

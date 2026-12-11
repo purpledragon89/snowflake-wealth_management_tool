@@ -5,10 +5,18 @@ description = "Fetches, generates and delivers the wealth warehouse's batch data
 # dbt and the Snowflake connector, added in later build steps, lag new Python releases.
 requires-python = "==3.13.*"
 dependencies = [
+    "dbt-snowflake>=1.10",
+    "faker>=37",
+    "fpdf2>=2.8",
     "pandas>=3.1.2",
+    "prefect>=3.4",
     "pydantic-settings>=2.16.4",
+    "snowflake-connector-python>=3.17",
     "yfinance>=1.8.0",
 ]
+
+[project.scripts]
+wealth = "wealth_pipeline.cli:main"
 
 [dependency-groups]
 dev = [

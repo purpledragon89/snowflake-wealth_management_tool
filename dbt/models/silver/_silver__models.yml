@@ -1,0 +1,29 @@
+version: 2
+
+models:
+  - name: prices_daily
+    description: >-
+      Each universe ticker's real close on each trading day, from Yahoo Finance through the load
+      audit. Insert-only, so a recorded close never changes. Every valuation reads it.
+    columns:
+      - name: ticker
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('universe')
+                field: ticker
+      - name: business_date
+        data_tests: [not_null]
+      - name: close
+        description: The day's close, as traded, rounded to the cent. Not adjusted for dividends.
+        data_tests: [not_null]
+      - name: price_source
+      - name: recorded_at
+        description: When the close was recorded. A real timestamp, not the demo's date (Decision 1).
+
+  - name: demo_today
+    description: The demo's today, the free listing's latest SPY close date. One row.
+    columns:
+      - name: demo_today
+        data_tests: [not_null]

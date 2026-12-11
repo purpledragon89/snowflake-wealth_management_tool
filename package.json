@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "prefect": "^0.0.5"
+  }
+}

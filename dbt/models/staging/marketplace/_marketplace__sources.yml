@@ -1,0 +1,18 @@
+version: 2
+
+# The free Marketplace listing, read in place by the transform service (snowflake/platform/
+# 08_marketplace.sql). Its database name comes from MARKETPLACE_DB (design plan, Part A).
+sources:
+  - name: marketplace
+    database: "{{ env_var('MARKETPLACE_DB', 'SNOWFLAKE_CURATED_DATA_FREE') }}"
+    schema: PUBLIC_DATA_FREE
+    tables:
+      - name: stock_price_timeseries
+        identifier: STOCK_PRICE_TIMESERIES
+        description: Daily prices. Only DEMO_TODAY reads it, for the listing's latest date (Decision 1).
+      - name: sec_corporate_report_index
+        identifier: SEC_CORPORATE_REPORT_INDEX
+      - name: sec_corporate_report_item_attributes
+        identifier: SEC_CORPORATE_REPORT_ITEM_ATTRIBUTES
+      - name: company_index
+        identifier: COMPANY_INDEX

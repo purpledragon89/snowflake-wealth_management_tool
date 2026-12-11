@@ -49,8 +49,8 @@ Answering it means joining two kinds of data:
 
 | Kind | Examples | In this project |
 |---|---|---|
-| Public research | SEC filings, market prices | Real, read in place from the Snowflake Marketplace. Every valuation uses real closing prices. Only the intraday prices streamed during demos are simulated (see [Caveats](#caveats)). |
-| Private client data | Households, accounts, holdings, risk profiles, meeting notes | Synthetic, generated to resemble a real firm's records |
+| Public research | SEC filings, market prices | Real. Filings are read in place from the Snowflake Marketplace, and closing prices and dividends come from Yahoo Finance through the landing layer. Every valuation uses real closing prices. Only the intraday prices streamed during demos are simulated (see [Caveats](#caveats)). |
+| Private client data | Households, accounts, holdings, risk profiles, meeting notes, recorded client calls | Synthetic, generated to resemble a real firm's records |
 
 Two goals drive the design:
 
@@ -70,7 +70,7 @@ Research analysts, marketing and the other roles are designed and documented in 
 
 ### What this isn't
 
-- **Not a production system.** It runs on one trial account with 100 companies, about 200 synthetic clients, and four of the thirteen roles it designs. Scale limits and simplifications are listed in [Data sources and caveats](#data-sources-and-caveats).
+- **Not a production system.** It runs on one trial account with 97 companies, about 200 synthetic clients, and four of the thirteen roles it designs. Scale limits and simplifications are listed in [Data sources and caveats](#data-sources-and-caveats).
 - **Not an advice engine or an autonomous agent.** It drafts talking points for a licensed advisor to review. Nothing reaches a client until a person approves it.
 
 ## Getting started
@@ -81,7 +81,7 @@ The project is built in numbered steps. The code is grouped by what it builds:
 - **`pipeline/`** holds the Python that fetches, generates and delivers data, run by Prefect.
 - **`dbt/`** holds silver, gold and the rest, which the transform service builds.
 
-The first two steps are below.
+The first three steps are below.
 
 ### Prerequisites
 
@@ -148,9 +148,57 @@ After step 1:
 - **Every custom role rolls up to SYSADMIN**, so SYSADMIN sees all data unmasked (see [Roles](#roles)). Demos run as the demo users.
 - **The demo users have no passwords yet.** Each gets a password and MFA before the first demo.
 
+### 3. Run step 2
+
+Step 2 loads the data into bronze: six months of real closing prices and dividends from Yahoo Finance, and the synthetic firm's custodian, CRM and compliance files, each through the landing stage. It also loads the access mappings, uploads the investment policy statements, and has Cortex write the notes, emails and call transcripts.
+
+1. In Snowsight, as ACCOUNTADMIN, get the free "Snowflake Curated Data (Free)" listing from the Marketplace. Note the database it creates, such as `SNOWFLAKE_CURATED_DATA_FREE`.
+
+2. Set up the pipeline. Copy `pipeline/.env.example` to `pipeline/.env`, which git ignores, and fill in your account identifier and that database's name. Then install it:
+
+   ```bash
+   (cd pipeline && uv sync)
+   ```
+
+3. Run the scripts and the test, from the repo's root:
+
+   ```bash
+   MARKETPLACE_DB=SNOWFLAKE_CURATED_DATA_FREE snowflake/run_step2.sh
+   ```
+
+   It ends the way step 1's does, with the checks' counts and any warnings. The checks that need data print `SKIP` until the backfill and the mappings are loaded.
+
+   | Script | Runs as | What it does |
+   |---|---|---|
+   | `08_marketplace.sql` | ACCOUNTADMIN | Lets the transform service read the listing, and no one else |
+   | `bronze/*.sql` | SYSADMIN | The bronze tables, with their PII tags, `AML_ONLY` on the flags tables, and `LOAD_AUDIT` |
+   | `test_step2.sql` | Each role in turn | Loads small test files the way the flow does, including broken ones, and checks what lands, what's rejected, and who can read it. It removes everything it made. |
+
+4. Start Prefect, which runs on this machine, and serve the flows. In one terminal:
+
+   ```bash
+   cd pipeline
+   uv run prefect config set PREFECT_API_URL=http://127.0.0.1:4200/api
+   uv run prefect server start
+   ```
+
+   In another, from `pipeline/`, run `uv run wealth serve`. It schedules `catch_up` for 07:00 Mountain every weekday, and serves `first_run`, `daily_batch` and `ips_documents` to run by hand.
+
+5. Run `first_run` once, from the Prefect UI at `http://127.0.0.1:4200`. It loads dbt's seeds, writes the mapping files and uploads the policy statements. It then downloads the six months of prices, about 101 requests to Yahoo, records them in `PRICES_DAILY`, and generates and loads the 126 history days. A rerun picks up where it stopped.
+
+6. Load the access mappings, as SECURITYADMIN, from the repo's root:
+
+   ```bash
+   snowflake/run_step2.sh --mappings
+   ```
+
+7. Write the notes, emails and call transcripts, with the Prefect server still running: these commands take the same one-at-a-time slot as the flows. Set `NOTES_MODEL=claude-sonnet-4-5` in `pipeline/.env`. Then, from `pipeline/`, run `uv run wealth notes --max-notes 20` and `uv run wealth calls --max-calls 5` to check the cost of the first few against the estimate, and `uv run wealth notes` and `uv run wealth calls` for the rest. Each daily run after that writes the day's notes and calls itself.
+
+From then on, `catch_up` runs each weekday morning and brings the data up to the demo's today, the latest date in the Marketplace listing, which runs about three months behind the real calendar (see [Caveats](#caveats)).
+
 ### Later steps
 
-_TODO_: Marketplace listings (added as ACCOUNTADMIN once step 1 passes, see [Who creates what](#who-creates-what)), the first run and its six-month backfill, and how to start a streaming demo.
+_TODO_: the silver and gold models, the AI layer, and how to start a streaming demo.
 
 ## Who uses it
 
@@ -162,14 +210,14 @@ Four business roles are built: **Financial advisor**, **Branch manager**, **Comp
 
 | Persona | Status | Sees | Does not see | Works through |
 |---|---|---|---|---|
-| Financial advisor | **Built** | Their own households: holdings, performance, notes and alerts. Tax IDs show the last four digits only. | Other advisors' clients. AML records. | Agent; review queue as author |
+| Financial advisor | **Built** | Their own households: holdings, performance, notes, call transcripts and alerts. Tax IDs show the last four digits only. | Other advisors' clients. AML records. | Agent; review queue as author |
 | Branch manager | **Built** | Every household in their branch. Client names and draft text stay visible so they can supervise outreach. | Tax IDs, account numbers and dates of birth, which are masked. Other branches. AML records. | Agent; review queue as approver for their branch |
 | Compliance officer | **Built** | All client data across every branch, unmasked, plus the review queue and the agent's audit trail. Read-only. | Suspicious-activity flags, which are reserved for the AML officer. Can't change data, grants or policies, or approve drafts. | Agent; review queue (read-only); audit views |
 | Client service associate | Documented | The households of the advisors they support, for servicing | Tax IDs. AML records. Clients of advisors they don't support. | Agent |
-| AML officer | **Built** | KYC and AML records, including suspicious-activity flags, with tax IDs, dates of birth and account numbers unmasked | Holdings, performance and notes. Can't use the agent. | Views in the `AML` schema |
+| AML officer | **Built** | KYC and AML records, including suspicious-activity flags, with tax IDs, dates of birth and account numbers unmasked | Holdings, performance, notes and call transcripts. Can't use the agent. | Views in the `AML` schema |
 | Research analyst | Documented | Public filings, market data and risk-theme tags | Any client data | Filings search; agent limited to filings |
 | Marketing analyst | Documented | Client counts and AUM by segment, with a minimum group size | Individual clients | Aggregate marts |
-| Billing and operations analyst | Documented | Accounts, AUM, fee schedules and billing marts, with account numbers for custodian reconciliation | Notes, tax IDs and AML records | Billing marts |
+| Billing and operations analyst | Documented | Accounts, AUM, fee schedules and billing marts, with account numbers for custodian reconciliation | Notes, call transcripts, tax IDs and AML records | Billing marts |
 | Firm leadership | Documented | AUM, flows and revenue by firm, branch and advisor | Client-level PII | Dashboards; agent over firm KPIs |
 
 ### Platform users
@@ -230,7 +278,7 @@ Real firms combine jobs. A producing branch manager also advises clients, an ass
 |---|---|---|
 | Protect client PII everywhere it goes, including AI | PII spreads across layers, BI tools, notebooks and now LLM prompts, and each tool tends to bring its own access model | Tag-based masking, row access policies and sensitive-data classification, enforced by the query engine for SQL, Python, semantic views and AI functions, and for search through policy inheritance (in preview) |
 | Prove who saw what, and what an AI did on whose behalf | Regulators and auditors ask for evidence, and AI agents add a new kind of actor to account for | Access and query history with agent attribution, and an append-only review queue |
-| Combine public research with private client data | Research data usually arrives as vendor files that need their own pipelines | Marketplace data read in place, with no copies and no ingestion jobs |
+| Combine public research with private client data | Research data usually arrives as vendor files that need their own pipelines | Marketplace data read in place, with no copies and no ingestion jobs. Here, that's the SEC filings. Prices come in through a pipeline, because the free listing runs a quarter behind and has no dividends. A paid listing would remove it. |
 | Run batch, streaming, BI and AI on one copy of the data | Each workload usually gets its own system and its own copy | A separate warehouse per workload, Snowpipe Streaming, and Dynamic Tables |
 | Run with a small data team | Infrastructure tuning consumes the team | A managed service with no indexes, vacuuming or cluster tuning beyond choosing a warehouse size, plus serverless ingestion |
 | Keep spend predictable | Consumption pricing worries finance | Per-second billing, auto-suspend, resource monitors, budgets and cost-attribution tags |
@@ -242,7 +290,7 @@ Every major platform now offers row- and column-level security, and most can cal
 
 | Alternative | Where it's strong | Where Snowflake has the edge for this project | Where I'd expect Snowflake to lose |
 |---|---|---|---|
-| Databricks | Data science and ML engineering, custom model training, Spark and open table formats, notebook-first teams. Unity Catalog applies row filters, column masks and attribute-based policies to tables. | **Policy model:** Snowflake's row access and masking policies reach its search service, in preview and through its SQL search functions, as well as tables, views and AI functions. Databricks vector search indexes don't enforce Unity Catalog row filters or column masks, and can't be built from tables that have them, so per-user retrieval over private notes has to be secured some other way. **Marketplace:** roughly even. Both share data without copying it, and this project's free SEC and price data happens to be on Snowflake's. Databricks' sharing protocol is open, so recipients don't need Databricks. | A team centered on data science or custom models, or a mandate for open formats everywhere. Snowflake can answer the second with Apache Iceberg tables. |
+| Databricks | Data science and ML engineering, custom model training, Spark and open table formats, notebook-first teams. Unity Catalog applies row filters, column masks and attribute-based policies to tables. | **Policy model:** Snowflake's row access and masking policies reach its search service, in preview and through its SQL search functions, as well as tables, views and AI functions. Databricks vector search indexes don't enforce Unity Catalog row filters or column masks, and can't be built from tables that have them, so per-user retrieval over private notes has to be secured some other way. **Marketplace:** roughly even. Both share data without copying it, and this project's free SEC data happens to be on Snowflake's. Databricks' sharing protocol is open, so recipients don't need Databricks. | A team centered on data science or custom models, or a mandate for open formats everywhere. Snowflake can answer the second with Apache Iceberg tables. |
 | Google BigQuery | Serverless from the start, deep Google Cloud and Gemini integration, row-level security and column-level access controls | Runs on AWS, Azure and Google Cloud, and shares data across clouds and regions, which matters when a firm or its data vendors run on AWS or Azure | A firm standardized on Google Cloud |
 | Microsoft Fabric | Tight integration with Power BI and Microsoft 365, one capacity purchase, OneLake | Fabric workloads draw on one shared capacity by default, with smoothing and throttling when it's exceeded, though Spark can now be billed separately. Snowflake gives every workload its own warehouse, so streaming, transformations and the agent never compete for one pool. Snowflake also works with Power BI. | A Microsoft-first firm where licensing and Power BI drive the decision |
 | Amazon Redshift | AWS-native, a serverless option, zero-ETL from AWS databases, Amazon Bedrock integration, row-level security and dynamic masking | Less tuning, and search, the semantic layer and agents under one set of policies, instead of assembled from separate AWS services | An AWS-first firm with committed AWS spend. Eligible Snowflake purchases through AWS Marketplace can count toward part of that commitment. |
@@ -291,9 +339,9 @@ Trade-offs I accept:
 |---|---|---|
 | AI_PARSE_DOCUMENT, AI_EXTRACT | Pull target allocations and concentration limits from investment policy statements, and parse each statement into passages for search | Once per new document |
 | AI_EXTRACT, AI_CLASSIFY | Tag risk themes such as tariffs, interest rates and litigation in each 10-K's risk factors and MD&A, and flag themes that are new since the prior year's 10-K | Once per new filing |
-| AI_REDACT and summarization | Redact every passage of client text before search indexes it, and summarize each advisor note with its action items | Once per new note, statement or approved message |
+| AI_REDACT and summarization | Redact every passage of client text before search indexes it, and summarize each advisor note and client call with its action items | Once per new note, call, statement or approved message |
 | AI_COMPLETE | Draft client outreach when a concentrated position drops sharply. The advisor edits and submits the draft, and the branch manager approves or rejects it. | Once per alert |
-| Cortex Search | Two services: one over filings (public), and one over client documents (governed): advisor notes, client emails, investment policy statements and approved outreach | The index refreshes as new rows arrive |
+| Cortex Search | Two services: one over filings (public), and one over client documents (governed): advisor notes, client emails, call transcripts, investment policy statements and approved outreach | The index refreshes as new rows arrive |
 | Cortex Agents | Answer questions in Snowflake Intelligence, using text-to-SQL over the gold semantic view and the two search services, and combine the results | At question time |
 
 The extraction, classification and redaction functions use models that Snowflake manages. For AI_COMPLETE and the agent, the model is chosen at build time from what's available in the account's region. Access to each model is granted per role through Snowflake's model access controls.
@@ -313,14 +361,14 @@ The extraction, classification and redaction functions use models that Snowflake
 | Audit | Access history records which agents touched which objects, and query history records the type of agent that ran each query. | — | An audit view shows what the agent queried and on whose behalf. |
 ## Data sources and caveats
 
-Public research data is real and read in place from the Snowflake Marketplace. All private client data is synthetic. That split mirrors real firms, which combine public or licensed research with their own confidential client records.
+Public research data is real: SEC filings are read in place from the Snowflake Marketplace, and closing prices and dividends come from Yahoo Finance. All private client data is synthetic. That split mirrors real firms, which combine public or licensed research with their own confidential client records.
 
 ### Company universe
 
-The universe is the S&P 100 as published in December 2026. Companies with more than one share class, such as Alphabet, count once. The list and its source are saved in the repo as a seed file.
+The universe starts from the S&P 100 as it stood on September 9, 2026, the latest date in the Marketplace listing when the list was taken (see [Caveats](#caveats)). Companies with more than one share class, such as Alphabet, count once. One member is left out: Honeywell Aerospace (HONA), whose first close, on June 15, 2026, falls inside the six-month history, so its holdings would have no price before then. Fourteen members are replaced, because the free listing doesn't have their risk factors and MD&A as separate sections: in their place are the next fourteen largest S&P 500 companies by market value on that date whose filings do (see [Caveats](#caveats)). Two more are left out with no replacement, Booking Holdings and FedEx, because Yahoo shows a split for each during the six-month history (see Corporate actions in [Caveats](#caveats)). That leaves 97 companies. The list and its source are saved in the repo as a seed file.
 
-- **Why this list.** It's a recognized, published list, so nobody can say the companies were chosen for interesting filings. Large companies are what wealth clients most often hold, and they file the most detailed disclosures. The S&P 100 isn't strictly the 100 largest companies, because S&P balances sectors. That suits this project, since risk themes such as tariffs and interest rates hit sectors differently.
-- **Survivorship bias.** I'm aware that choosing today's index members and then looking back two years keeps only the companies that stayed large or grew. Companies that shrank, were acquired or dropped out of the index in that period are missing, so historical returns and risk look better than they really were. I accept that because this project demonstrates the platform, not investment results, and its performance figures shouldn't be read as representative. A production build would use point-in-time index membership.
+- **Why this list.** It's a recognized, published list, so nobody can say the companies were chosen for interesting filings. The fourteen replacements follow a fixed rule, size first and then whether the listing has both sections and Yahoo's prices pass the checks, which says nothing about what the sections contain. Large companies are what wealth clients most often hold, and they file the most detailed disclosures. The S&P 100 isn't strictly the 100 largest companies, because S&P balances sectors. That suits this project, since risk themes such as tariffs and interest rates hit sectors differently.
+- **Survivorship bias.** I'm aware that choosing the index members on the demo's date and then looking back keeps only the companies that stayed large or grew. Companies that shrank, were acquired or dropped out of the index in that period are missing, so historical returns and risk look better than they really were. I accept that because this project demonstrates the platform, not investment results, and its performance figures shouldn't be read as representative. A production build would use point-in-time index membership.
 
 ### Sources
 
@@ -329,8 +377,8 @@ Field-level schemas, sample records, volumes and the data-quality problems plant
 | Domain | Included | Excluded | Source | Why |
 |---|---|---|---|---|
 | SEC filings | 10-K, 10-Q and 8-K text and fundamentals for the [company universe](#company-universe) over two fiscal years | — | Snowflake Marketplace (real) | The research half of every advisor question. Read in place, with no pipeline to build. |
-| Market prices | Daily closing prices for the 100 companies and four ETFs | Intraday market data | Snowflake Marketplace (real) | The end-of-day price of every position on every day, including the six months of history. The ETFs serve as benchmarks and also hold the bond and international parts of model portfolios, since the 100 companies are all US stocks. |
-| Security master | Ticker, CIK, company name, and sector from SEC industry (SIC) codes | CUSIP, ISIN, GICS sectors, geographic revenue exposure, FX rates | Derived from Marketplace data | Ticker and CIK are enough to join holdings to filings. CUSIP, ISIN and GICS are licensed data. Every holding is in US dollars, so FX adds nothing. |
+| Market prices | Daily closing prices and dividends for the 97 companies and four ETFs | Intraday market data | Yahoo Finance, through the open-source yfinance library (real) | The end-of-day price of every position on every day, including the six months of history, and the dividends paid on holdings. The free Marketplace listing has closes too, but no dividends, and its only close may be the after-hours price rather than the official one. The ETFs serve as benchmarks and also hold the bond and international parts of model portfolios, since the 97 companies are all US stocks. |
+| Security master | Ticker, CIK, company name, and sector from SEC industry (SIC) codes | CUSIP, ISIN, GICS sectors, geographic revenue exposure, FX rates | The universe seed and Marketplace company data | Ticker and CIK are enough to join holdings to filings. CUSIP, ISIN and GICS are licensed data. Every holding is in US dollars, so FX adds nothing. |
 | Client and household profile | Demographics, risk tolerance, tax filing status, households and relationships, beneficiaries, KYC status | Full KYC case records | Synthetic (Python) | This is the PII that the masking and row access policies protect. Case management is a system of its own. |
 | Investment policy statements | About 25 short PDFs with target allocations and concentration limits | — | Synthetic PDFs | Cortex extracts each client's concentration limit, which sets the threshold for streaming alerts, and the text is searchable, so an advisor can ask what a client's statement says about restrictions. This shows document AI on private data. |
 | Accounts and custodial holdings | Account numbers, account types (taxable, IRA, Roth IRA, joint, trust), custodian IDs, daily position snapshots with quantity, total cost basis and market value, cash | Tax lots; 401(k) accounts | Synthetic, generated from model portfolios matched to each client's risk profile, with some planted concentrated positions | Needed for AUM, allocation and concentration. A 401(k) is held by the employer plan's record keeper, not the firm's custodian, so it's a held-away asset and is excluded along with financial planning. |
@@ -338,6 +386,7 @@ Field-level schemas, sample records, volumes and the data-quality problems plant
 | Suspicious-activity flags | A handful of flags, each linked to the transactions that triggered it, from patterns planted in the transaction history | Investigations, case notes, regulatory filings | Synthetic extract from a stand-in compliance system | Shows the most restricted data in the firm: a table only the AML officer can read, and never through an agent. The flags point at real rows in the transaction history, so the evidence can be traced. |
 | Simulated price ticks | Ticks every five seconds on days the stream runs, moving at random from the previous close, plus scripted sharp drops | — | Synthetic, streamed | Prices for live holdings and alerts while the stream runs. End-of-day valuations use the real close. Real intraday data is licensed, and simulated ticks show the same patterns. |
 | Advisor meeting notes and client emails | About 1,100 notes and emails, with PII planted in the free text | — | Synthetic, generated with Cortex | Unstructured private data for governed search, summarization and redaction |
+| Client call transcripts | About 270 recorded calls, each linked to its client and the household's advisor, a third of them opening with an identity check that puts PII in the text | Call audio and transcription | Synthetic, generated with Cortex, from a stand-in call recording system | The client's own words beside the advisor's notes, so the assistant can say what a client asked for and when. Searchable, and queryable by client, advisor and date. |
 | Advisor, billing and operations | Branch and advisor hierarchy; many-to-many advisor-to-household and associate-to-advisor mappings; a tiered AUM fee schedule with household breakpoints; the trade blotter; the audit trail | Revenue splits and advisor compensation | Synthetic. The trade blotter is the streamed trades. The audit trail comes from Snowflake's access history and the review queue. | The mappings drive row access, and the fee schedule drives billing. Compensation is HR data with its own governance and isn't needed here. |
 | Financial planning and alternatives | — | Net worth statements, held-away assets (including 401(k) plans), real estate, liabilities, retirement projections, insurance, private-fund capital calls | — | No demo question needs it, and each item is a project of its own. These are roadmap candidates. |
 | 13F institutional holdings | — | All | — | 13F filings cover institutional managers' quarterly, long-only US stock positions, and most of those positions fall outside the 100-company universe. Model portfolios produce holdings that fit each client's risk profile and IPS. |
@@ -354,11 +403,26 @@ Field-level schemas, sample records, volumes and the data-quality problems plant
 - **"Latest" means latest as of the demo's date.** Apple's latest 10-K, for example, is the one for fiscal 2025, because its fiscal 2026 10-K was filed after September 9, 2026.
 - **A paid listing removes the lag.** The same rule would put the demo's today on the previous trading day.
 
+**Company universe: fourteen S&P 100 members are replaced**
+
+- **Why.** The assistant compares each company's risk factors (Item 1A) and MD&A (Item 7) across its last two 10-Ks. The free listing splits each 10-K into items, but for fourteen members it doesn't have both sections at a usable length:
+  - **The sections are in an exhibit:** JPMorgan Chase, U.S. Bancorp, Wells Fargo, BNY, IBM, Chevron and Deere. Their Item 7, and for three of them Item 1A, is a one-line cross-reference to the annual report filed as an exhibit, which the listing doesn't hold.
+  - **Only one 10-K in the item table:** GE Aerospace, Intel, McDonald's, Citigroup, Morgan Stanley and ConocoPhillips.
+  - **A new CIK:** ExxonMobil reorganized under a holding company in July 2026, and its 10-Ks sit under the old CIK. A predecessor mapping would have kept it; replacing it keeps one rule for all fourteen.
+- **What replaced them.** The next fourteen largest S&P 500 companies by market value on September 9, 2026, not already in the universe, whose last two 10-Ks have both sections, with a close before the history starts, no one-day move over 40% in it, and no split in Yahoo's prices. `snowflake/tests/probe_universe.sql` applies the filing and move rules and records each company's market value and checks; the price download checks for splits. In order of size: Dell, Palo Alto Networks, Arista Networks, Seagate, Analog Devices, Western Digital, Corning, TJX, Vertex Pharmaceuticals, Prologis, Parker Hannifin, Fortinet, Marathon Petroleum and Stryker. Ten larger companies were passed over: KLA, CrowdStrike and Marvell for a one-day move over 40% (most likely a stock split, which the project doesn't process), Welltower, Eaton and Progressive for filings without both sections, Newmont and Chubb for a section that swallowed the rest of the filing, and Sandisk and S&P Global, picked first and dropped once their prices were downloaded. Yahoo divides Sandisk's whole history by its 8-for-1 split after the window, and records S&P Global's spin-off on July 1, 2026 as a split. As a check on the ranking, three of the fourteen, Dell, Palo Alto Networks and Arista, joined the S&P 100 itself on September 21, 2026, as did Sandisk.
+- **Why replace them rather than fill the gaps.** The sections exist, in the exhibits and in SEC EDGAR, but getting them means a second filings pipeline, built and tested for fourteen companies, beside a listing that's otherwise read in place with no pipeline at all. Replacing them keeps every filing coming from one source under one rule, and the assistant's risk-language answers cover every company it holds.
+- **What it costs.** The universe leans away from banks and energy: four of the six largest US banks and all three energy companies in the S&P 100 are gone, and the only energy company among the replacements is a refiner, Marathon Petroleum, so questions about interest rates or oil prices see fewer of the companies most exposed to them. Eight of the fourteen are technology companies, two of them storage makers, so the universe leans further toward technology than the S&P 100 does. The investment policy statements' fossil-fuel restriction was dropped, since it would screen out one company. A production build would fetch the missing sections from SEC EDGAR instead.
+
+**Market data**
+
+- **Closing prices and dividends come from yfinance,** an open-source library, not affiliated with Yahoo, that reads Yahoo Finance's public endpoints. Yahoo's data is for personal use, which this project is. A firm would license its prices, from a paid Marketplace listing or a vendor's API. The repo holds no price data: the tests use made-up prices.
+- **The fetch runs in Prefect, not in Snowflake.** In production, a Python procedure would call a licensed vendor's API through an external access integration, with the key in a Snowflake secret. Trial accounts don't offer external network access. The fetcher's only output is a file on the batch stage, so moving it later changes nothing downstream.
+
 **Scale**
 
 - One Snowflake trial account on Enterprise Edition, in one region, with no replication or failover.
 - A real wealth firm would more likely run Business Critical Edition, which adds private connectivity to Snowflake and customer-managed encryption keys (Tri-Secret Secure).
-- The S&P 100 companies as published in December 2026, plus four ETFs used as benchmarks and for the bond and international parts of model portfolios, with two fiscal years of filings. The universe has survivorship bias (see [Company universe](#company-universe)).
+- 97 companies, from the S&P 100 as of September 9, 2026, with fourteen members replaced by the next largest S&P 500 companies and two left out for a split (see above), plus four ETFs used as benchmarks and for the bond and international parts of model portfolios, with two fiscal years of filings. The universe has survivorship bias (see [Company universe](#company-universe)).
 - About 200 synthetic clients in about 110 households, served by 8 advisors in 2 branches.
 - Six months of position and transaction history. Filings cover two fiscal years, because the risk-language comparison needs them.
 - Prefect runs on my machine, so scheduled flows run only while it's on.
@@ -368,7 +432,7 @@ Field-level schemas, sample records, volumes and the data-quality problems plant
 
 - All client, account, transaction, note and email data is synthetic. Names, tax IDs and account numbers are fake and describe no real person.
 - Holdings come from model portfolios, not from real client behavior.
-- **Intraday prices are simulated; closing prices are real.** Every end-of-day valuation, return and AUM figure uses the real Marketplace close. While the stream runs, live holdings and alerts use simulated ticks that move at random from the previous close, with scripted sharp drops during demos. The next morning, the real close takes over from the last tick. So a scripted drop lasts only for its session, and an alert can point to a drop that the closing prices never show. Trades streamed during a session execute at simulated prices, so returns move slightly away from what the real market alone would give.
+- **Intraday prices are simulated; closing prices are real.** Every end-of-day valuation, return and AUM figure uses the real close from Yahoo Finance. While the stream runs, live holdings and alerts use simulated ticks that move at random from the previous close, with scripted sharp drops during demos. The next morning, the real close takes over from the last tick. So a scripted drop lasts only for its session, and an alert can point to a drop that the closing prices never show. Trades streamed during a session execute at simulated prices, so returns move slightly away from what the real market alone would give.
 
 **Simplifications**
 
@@ -376,7 +440,8 @@ Field-level schemas, sample records, volumes and the data-quality problems plant
 - **Custodian prices** aren't sent separately. Position files carry quantity, total cost basis and market value, and silver derives the price as market value divided by quantity, and the average cost per share as cost basis divided by quantity, returning null when the quantity is zero. The market value is computed from the day's real close in `PRICES_DAILY`, so the derived price is a check, not a second price source: a dbt test fails the build if it differs from that close by more than a cent per share. Gold values every end-of-day position at that close.
 - **Cost basis** is an average per position. There are no tax lots, so there is no tax-loss harvesting and no lot-level realized gains.
 - **Returns** are time-weighted only. Money-weighted returns are an internal rate of return, which needs an iterative solver, so they're left out.
-- **Corporate actions** such as splits and mergers aren't processed. Companies that split during the two-year window are excluded or handled explicitly, depending on whether the Marketplace prices are split-adjusted.
+- **Corporate actions** such as splits and mergers aren't processed. Yahoo's closes are adjusted for splits, so a company that split during the history window is dropped from the universe before the first run. Booking Holdings, for a 25-for-1 split on April 6, 2026, and FedEx were dropped this way. FedEx didn't split: Yahoo records its spin-off of FedEx Freight on June 1, 2026 as a 1.241-for-1 split and adjusts the earlier closes, so a spin-off is treated as a split. A later split stops the daily flow until someone handles it. Because the demo runs three months behind, Yahoo's closes already reflect the split before the demo reaches its date, as Sandisk's 8-for-1 split did, so it's the price tests that catch it: a close that falls more than 40% in a day, or closes off a whole cent. A small split, such as 3-for-2, can take a few days to show.
+- **Dividends** are real, but each is paid on the tenth trading day after its ex-dividend date, because Yahoo doesn't give pay dates. Most large US companies pay between a few days and four weeks after it.
 - **Identifiers** are ticker and CIK only. CUSIP and ISIN are licensed; a production build would use a licensed security master, for example from a paid Marketplace listing.
 - **Sectors** come from SEC industry (SIC) codes, not GICS, which is licensed.
 - **Benchmarks** are ETF prices, such as SPY, standing in for index levels, which are licensed.
@@ -394,12 +459,11 @@ Field-level schemas, sample records, volumes and the data-quality problems plant
 **Assumptions to confirm on the trial account**
 
 - The free listing's lag rolls forward a day at a time, rather than jumping once a quarter (see Dates, above).
-- The free SEC listing includes risk-factor (Item 1A) and MD&A text. If it doesn't, those sections are pulled from SEC EDGAR instead, and that part of the pipeline is no longer zero-ETL.
-- The free price listing covers the four ETFs.
-- Whether Marketplace prices are split-adjusted.
+- Risk-factor (Item 1A) and MD&A text: the free listing has both, split by item, for every company in the universe, because the fourteen S&P 100 members without them were replaced (checked 2026-12-09 for the original 99; the replacements are checked by `probe_universe.sql`).
 - Cortex Search policy inheritance, in public preview since November 17, 2026, is available on a trial account.
 - Tag-based row access policies, in public preview since July 2026, are available on a trial account.
-- The free price listing publishes each day's close by the next morning, when the daily flow runs. If it's late, the flow waits, because no day's files are generated without its real close.
+- Yahoo Finance has each day's closes by 07:00 Mountain the next morning, when the daily flow runs. If they're late, the flow retries every 30 minutes for four hours, then fails, because no day's files are generated without its real close. The next run picks the day up.
+- yfinance keeps working. Yahoo can change its endpoints without notice. If it does, the fetch fails rather than writing wrong data, and Massive's free plan is the fallback.
 - A stream on a Dynamic Table can trigger a task. If it can't, the drafting task runs every minute instead.
 - In a warehouse-runtime Streamlit app whose owner role has `READ SESSION`, `CURRENT_USER()` returns the viewer inside row access policies and owner's-rights procedures. Snowflake's docs imply it for policies without saying it outright. If it doesn't hold, the app filters by `st.user`, the viewer's identity in Python, and enforcement moves into the app's code.
 
@@ -423,7 +487,9 @@ Each row records a choice, what I compared it with, why I chose it and what I ga
 |---|---|---|---|
 | **Orchestration:** Prefect, self-hosted on my machine, schedules data generation, file loads, the streaming producer and dbt | Snowflake tasks alone; Airflow; Prefect Cloud | Prefect is Python-native, which suits a pipeline that starts with Python data generators, and the open-source server is free, with no limits on runs. | Schedules run only while my machine is on. Prefect Cloud's free tier caps concurrency and compute too tightly to also run a streaming producer. |
 | **Batch files:** a Prefect flow generates each day's files, uploads them to internal stages and loads them with `COPY INTO` | Openflow; Snowflake scheduled and triggered tasks; Snowpipe from an external S3 stage | In production, Openflow, Snowflake's managed ingestion service, would ideally bring in feeds such as custodian file drops. Here, one Prefect flow simulates the feed end to end, so it knows exactly when loading has finished and can start dbt. | Openflow would also bring managed connectors and monitoring for many source types, which a flow on my machine doesn't. |
-| **Marketplace data:** read the shared databases in place | Copy them into bronze | Always current, with no storage cost and no pipeline | Shared data can't carry this project's own policies, which is acceptable because it's public. A provider's schema change can break downstream views. |
+| **Marketplace data (SEC filings):** read the shared database in place | Copy it into bronze | Always current, with no storage cost and no pipeline | Shared data can't carry this project's own policies, which is acceptable because it's public. A provider's schema change can break downstream views. |
+| **Closing prices and dividends:** fetched from Yahoo Finance with yfinance by a Prefect task, landed on the batch stage and loaded like any batch file | The free listing's closes, read in place; a paid listing; a licensed vendor's API; simulated prices offset from real ones; fetching inside Snowflake through an external access integration | The free listing has no dividends, and its only close may be the after-hours price. yfinance needs no key and returns dividends and splits with the prices. As files, prices get the same load audit and replay as every other source. A firm would license them, and trial accounts don't offer external network access. | An unofficial source that can break without notice, which the pipeline handles by failing loudly. Two outside dependencies, Yahoo and the listing, where reading in place would have one. |
+| **Trading days:** a holiday file in the repo, which the fetcher, the generators and dbt all read | A calendar package such as `exchange_calendars`; treating an empty response as a holiday | With an outside source, an empty weekday could be a holiday or a close that isn't published yet. The file tells them apart, reads the same in Python and SQL, and doesn't change with a package's version. | Unscheduled closures are added by hand. Until then, such a day looks like missing data, and the flow fails loudly. |
 | **Streaming:** Snowpipe Streaming, high-performance architecture, from a Python producer | File-based Snowpipe; the Kafka connector; Openflow | Row-level, low-latency ingestion with no files to manage and no warehouse to run | Without a message broker there's no replay beyond what the producer keeps. In production, Kafka or an Openflow feed would sit in front. |
 
 ### Transformation
@@ -433,14 +499,14 @@ Each row records a choice, what I compared it with, why I chose it and what I ga
 | **Transformations:** dbt, with incremental models for the batch path and Dynamic Tables for the streaming path | Snowflake Dynamic Tables and tasks alone; running dbt inside Snowflake | dbt keeps every transformation as version-controlled SQL with lineage, documentation and tests, which is how many data teams already work. Streaming models are still Dynamic Tables with a one-minute target lag: dbt deploys them, and Snowflake refreshes them, so alerts don't wait for a dbt run. | Another tool to run, outside Snowflake. dbt runs from my machine through Prefect. |
 | **LLM enrichment:** incremental dbt models that call AI functions once per new row, with full refresh disabled | AI functions inside Dynamic Tables; AI at query time; streams and tasks | A full rebuild would call the model again for every row. With full refresh disabled, even a forced rebuild can't do that, and stored results are cheap to query. | Rebuilding after a logic change has to be done deliberately, by overriding the setting. A run that fails partway pays for its model calls again on retry. |
 | **Data quality:** known problems never reach gold. Silver repairs every one, and a dbt test suite proves it, covering correctness (keys, relationships, accepted values, reconciliation checks and unit tests for calculations) and source freshness. | Snowflake data metric functions; quarantine tables; warning about problems in gold | One testing framework, versioned with the models it checks. The sources send badly formatted or wrong values, never missing ones, so a rule in silver can repair each problem. Every test on a model that feeds gold is set to error, so if a value gets past the rules, gold doesn't build and keeps its last good data. | Silver can only fix problems someone anticipated. A new format stops gold from updating until a rule is added. Tests run only when dbt runs, so while the streaming flow runs, Prefect also runs `dbt source freshness` on the streaming sources every five minutes. |
-| **Prices:** every end-of-day price is the real Marketplace close. While the stream runs, simulated ticks drive live holdings and alerts. The next morning's flow records the real close, which takes over from the last tick. | One simulated series that carries scripted drops forward and follows real daily changes after them; one merged table with a source column | Valuations, AUM and returns follow the real market, and no simulated drift builds up. A demo covers part of a trading day, so the gap between its last tick and the real close is movement the stream didn't show. | A scripted drop lasts only for its session. An alert can point to a drop the closing prices never show, so drafting keeps the price that triggered it (see [Streaming](#streaming)). |
+| **Prices:** every end-of-day price is the real close from Yahoo Finance. While the stream runs, simulated ticks drive live holdings and alerts. The next morning's flow records the real close, which takes over from the last tick. | One simulated series that carries scripted drops forward and follows real daily changes after them; one merged table with a source column | Valuations, AUM and returns follow the real market, and no simulated drift builds up. A demo covers part of a trading day, so the gap between its last tick and the real close is movement the stream didn't show. | A scripted drop lasts only for its session. An alert can point to a drop the closing prices never show, so drafting keeps the price that triggered it (see [Streaming](#streaming)). |
 
 ### AI
 
 | Decision | Alternatives considered | Why | Trade-off |
 |---|---|---|---|
 | **Structured questions:** Cortex Agents with text-to-SQL over a semantic view on gold | Standalone Cortex Analyst; SQL written by an LLM directly | The semantic view defines business terms once, and the agent combines structured answers with search. | Answers are only as good as the semantic view, which has to be maintained as gold changes. |
-| **Search:** two Cortex Search services, one over filings with owner's rights and one over redacted client documents (notes, emails, investment policy statements and approved outreach) with policy inheritance | One service with attribute filters; a service per advisor; a service per document type | Each service gets the security model its content needs (see [Why Cortex](#why-cortex)). Client documents all share one, household rows and redacted text, so one index means one policy to verify and one refresh to pay for. The agent filters by document type when a question needs it. | The client documents service depends on a preview feature, with a documented fallback. |
+| **Search:** two Cortex Search services, one over filings with owner's rights and one over redacted client documents (notes, emails, call transcripts, investment policy statements and approved outreach) with policy inheritance | One service with attribute filters; a service per advisor; a service per document type | Each service gets the security model its content needs (see [Why Cortex](#why-cortex)). Client documents all share one, household rows and redacted text, so one index means one policy to verify and one refresh to pay for. The agent filters by document type when a question needs it. | The client documents service depends on a preview feature, with a documented fallback. |
 | **AI inputs:** each automated AI task reads its own input view, granted only to that task's service role | Masking alone; `IS_AGENT_ACTIVATED` alone | A view is an allowlist: a new column stays out of prompts until someone adds it. Masking is a denylist, so a new column reaches prompts until it's tagged. | One view per task to maintain |
 | **Outreach:** drafted automatically per alert, then edited and submitted by the advisor and approved by the branch manager, through narrow owner's-rights procedures | Drafting on request; sending automatically | A realistic supervision workflow in which no AI text reaches a client unreviewed | One model call per alert, and the most workflow states to build |
 | **User surfaces:** Snowflake Intelligence for questions; a Streamlit app on the warehouse runtime for the review queue | Streamlit for everything; Snowflake Intelligence only; the container runtime with restricted caller's rights | Snowflake Intelligence runs as the signed-in user. The review app runs as its owner, but its row access policy still filters by the viewer, through `CURRENT_USER()`. The container runtime needs compute pools, which trial accounts don't support. | Inside the app, a policy can't see the viewer's role, so the app's scope rests on the viewer's mapping and on who may open the app. Two surfaces to maintain. |
@@ -484,16 +550,19 @@ Prefect, self-hosted on my machine, schedules everything that happens outside Sn
 | Custodian files: accounts, daily positions and transactions (CSV) | A Prefect flow generates the files, uploads them to the batch stage and loads them with `COPY INTO` | `BRONZE` | Daily Prefect schedule, after a one-time history backfill |
 | CRM extracts: clients, households, beneficiaries, KYC status, advisors and branches (JSON) | Same as custodian files | `BRONZE`, as raw JSON | Daily Prefect schedule, after a one-time history backfill |
 | Advisor notes and client emails (JSON) | A Prefect flow generates them with Cortex, writes them to the batch stage as files and loads them like any batch file | `BRONZE`, as raw JSON | History once, then a daily batch |
+| Client call transcripts (JSON) | The same way as the notes, as files from a stand-in call recording system | `BRONZE`, as raw JSON | History once, then a daily batch |
 | Investment policy statements (PDF) | A Prefect flow generates the PDFs and uploads them to the documents stage | Stay on the stage. AI functions read them in silver. | Once |
 | Access mappings (CSV): users, advisor-to-household, advisor-to-branch and associate-to-advisor | Uploaded to a stage in `GOVERNANCE` and loaded by SECURITYADMIN, outside Prefect | `GOVERNANCE` | Once, at setup |
-| Company universe: the S&P 100 list (CSV) | A dbt seed, version-controlled in the repo | `SILVER` | Once |
-| SEC filings and closing prices | Marketplace shared databases, declared as dbt sources | Read in place | On the provider's schedule |
+| Company universe and market holidays (CSV) | dbt seeds, version-controlled in the repo | `SILVER` | Once |
+| Closing prices, dividends and splits (CSV) | A Prefect task fetches them from Yahoo Finance with yfinance, then they load like custodian files | `BRONZE`, then `PRICES_DAILY` in `SILVER` | Daily Prefect schedule, after a one-time six-month download |
+| SEC filings | The Marketplace shared database, declared as dbt sources | Read in place | On the provider's schedule |
 | Suspicious-activity flags (CSV) | Same as custodian files, generated from the transactions planted for each pattern | `BRONZE`, then an AML-only table in `SILVER` | Daily Prefect schedule, usually empty, after a one-time history backfill |
 | Price ticks and trades | Snowpipe Streaming, from a producer that Prefect starts and stops | `BRONZE` | Continuously during the demo, with `dbt source freshness` every five minutes while it runs (see [Streaming](#streaming)) |
 
 ### Why the paths differ
 
 - **Batch files go through landing** so that "the file arrived" is separate from "the data loaded". The original files stay on the stage, so any load can be audited or replayed from source.
+- **Market data goes through landing,** though it's public, because it comes from outside Snowflake. As files on the stage, it gets the same load audit and replay as every other source, and the fetcher can be swapped for a licensed source without changing anything downstream.
 - **Marketplace data skips landing** because it's already in Snowflake. Copying it would only add storage and a pipeline.
 - **Streaming skips landing** because there are no files. Snowpipe Streaming writes rows straight into bronze, which is append-only, so bronze itself is the replayable record.
 - **The mappings bypass Prefect and the transform service** because they decide who sees which rows. Whoever can write them can widen an advisor's access, so only the governance owner loads them, and SECURITYADMIN's credentials never sit in the orchestrator.
@@ -502,16 +571,16 @@ Prefect, self-hosted on my machine, schedules everything that happens outside Sn
 
 | Stage | Holds | Settings |
 |---|---|---|
-| `LANDING.BATCH_STAGE` | CSV and JSON batch files, in folders by source, entity and business date, such as `custodian/positions/2026-12-07/` | Internal, with a directory table that refreshes when files arrive |
+| `LANDING.BATCH_STAGE` | CSV and JSON batch files, in folders by source, entity and business date, such as `custodian/positions/2026-09-08/` | Internal, with a directory table that refreshes when files arrive |
 | `LANDING.DOCS_STAGE` | Investment policy statement PDFs | Internal, with a directory table that refreshes when files arrive, and Snowflake-managed server-side encryption, which `AI_PARSE_DOCUMENT` requires |
 
 There are two file formats: CSV with a header row, and JSON.
 
 ### How files get loaded
 
-One Prefect flow runs per business day, taking the business date as its input. It runs the next morning, once the Marketplace has that day's closing prices.
+One Prefect flow runs per business day, taking the business date as its input. It runs at 07:00 Mountain the next morning, once Yahoo Finance has that day's closing prices.
 
-1. It records that day's real closing prices in `PRICES_DAILY`, because the custodian files value positions with them. If the stream ran that day, the real close takes over from the last tick (see [Streaming](#streaming)). If the Marketplace doesn't have the closes yet, the flow stops before generating anything, and Prefect retries it later.
+1. It fetches that day's closes and dividends from Yahoo Finance, loads them like any batch file, and records the closes in `PRICES_DAILY`, because the custodian files value positions with them. If the stream ran that day, the real close takes over from the last tick (see [Streaming](#streaming)). If Yahoo doesn't have the closes yet, the flow stops before generating anything, and Prefect retries it every 30 minutes for four hours.
 2. It generates that day's files for each batch source.
 3. It uploads them to the batch stage as the ingest service.
 4. It runs `COPY INTO` for each folder and writes each file's result to the load audit (see [Bronze](#bronze)). A file with errors is skipped whole, never half-loaded, because a partial positions file would misstate AUM.
@@ -519,14 +588,14 @@ One Prefect flow runs per business day, taking the business date as its input. I
 6. It runs `dbt build` on silver, which updates silver and runs its tests.
 7. Only if every silver test passed, it runs `dbt build` on gold, so gold is never built from data that failed a test. A failure at any step fails the flow, and Prefect shows where.
 
-The first run records the real closes for the 126 trading days before it, then runs the flow once for each of those dates, oldest first, to backfill the history.
+The first run downloads and records the real closes for the 126 trading days of history in one pass, then runs the flow once for each of those dates, oldest first, to backfill the history. After that, a scheduled run brings the data up to the demo's today one date at a time, so a day when my machine was off is filled in on the next run.
 
 ### Idempotency
 
 Rerunning the flow for any business date leaves bronze free of duplicate files, and leaves silver and gold unchanged.
 
-- **Generation is deterministic.** Each run seeds its random numbers from the business date and the entity, so rerunning a date produces identical files. Notes and emails are the exception, because a model writes them, so the flow doesn't generate a date whose file is already on the stage.
-- **Files are never overwritten.** File names include the entity, the business date and a version, such as `positions_2026-12-07_v1.csv.gz`. A correction arrives as a new version, the way custodians resend corrected files, instead of replacing the original. The upload skips files already on the stage.
+- **Generation is deterministic.** Each run seeds its random numbers from the business date and the entity, so rerunning a date produces identical files. Notes, emails and call transcripts are the exception, because a model writes them, so the flow doesn't generate a date whose file is already on the stage.
+- **Files are never overwritten.** File names include the entity, the business date and a version, such as `positions_2026-09-08_v1.csv.gz`. A correction arrives as a new version, the way custodians resend corrected files, instead of replacing the original. The upload skips files already on the stage.
 - **`COPY` skips files it has loaded.** Its load history prevents reloads for 64 days, and the flow never forces a reload. The docs don't say how `COPY` treats a changed file under an existing name, so idempotency doesn't rely on `COPY` alone.
 - **Bronze is append-only.** Each row records the file it came from, its row number in that file and when it was loaded. The business date and version are part of the file name.
 - **Silver deduplicates.** dbt incremental models merge on business keys, and the latest version of each record wins, so a duplicate file or row collapses to one.
@@ -552,8 +621,10 @@ Bronze keeps every batch and streamed source exactly as it arrived, with a recor
 |---|---|---|---|
 | `CRM_CLIENTS`, `CRM_HOUSEHOLDS`, `CRM_ADVISORS`, `CRM_BRANCHES` | CRM extract | One `VARIANT` column holding each JSON record | `COPY INTO` |
 | `CRM_NOTES` | Advisor notes and client emails | One `VARIANT` column | `COPY INTO` |
+| `PHONE_CALLS` | Client call transcripts | One `VARIANT` column | `COPY INTO` |
 | `CUSTODIAN_ACCOUNTS`, `CUSTODIAN_POSITIONS`, `CUSTODIAN_TRANSACTIONS` | Custodian files | One text column per file column | `COPY INTO` |
 | `COMPLIANCE_FLAGS`, `COMPLIANCE_FLAG_TRANSACTIONS` | Suspicious-activity flags | One text column per file column | `COPY INTO` |
+| `YAHOO_PRICES`, `YAHOO_ACTIONS` | Closing prices, dividends and splits | One text column per file column, untagged: public market data | `COPY INTO` |
 | `STREAM_TICKS`, `STREAM_TRADES` | Price ticks and trades | Typed columns (see [Streaming](#streaming)) | Snowpipe Streaming |
 | `LOAD_AUDIT` | The result of every `COPY` | One row per file per load attempt | The Prefect flow |
 
@@ -572,7 +643,7 @@ The file name and row number together identify every bronze row, so a test can p
 
 ### Load audit
 
-For every file a `COPY` touches, the flow writes a row to `LOAD_AUDIT`: the file name, entity, business date, version, status, rows expected, rows loaded, the first error and the Prefect flow-run ID.
+For every file a `COPY` touches, the flow writes a row to `LOAD_AUDIT`: the file name, entity, business date, version, status, rows expected, rows loaded, the first error and the Prefect flow-run ID. The first error loses its quoted text, because `COPY` quotes the value it couldn't read, and that can be a client's data.
 
 - **Rejected files.** A file that can't be parsed is skipped whole and recorded as rejected. It stays on the stage where it arrived, the flow fails for that date, and the fix is a corrected version of the file, which loads normally. Nothing is moved or deleted.
 - **Truncated files.** `COPY` can't tell that a file is missing rows when it's cut at the end of a line, because the file still parses. (A file cut partway through a line ends in a short row, so it's rejected.) So the flow compares the rows loaded with the rows expected and marks the file failed if they differ. Silver ignores every row from a file the audit doesn't mark as loaded, so a partial positions file can't understate AUM. Here the generator supplies the expected count. A real custodian supplies it in a control file or a trailer record.
@@ -599,7 +670,7 @@ For every file a `COPY` touches, the flow writes a row to `LOAD_AUDIT`: the file
 
 - **Sensitive columns are tagged in bronze too.** No business role can read bronze, but a mistaken grant or a clone would still show masked values. A JSON column with personal data is masked whole, which is simpler than masking fields inside it.
 - **Flags are protected from the moment they land.** Both flags tables carry the same row access policy as the AML-only table in silver: rows are visible only to the AML officer role and the transform service, and never while an agent is running. The ingest service can still load them, because row access policies don't restrict inserts.
-- **The load audit doesn't reveal when a flag was raised.** The compliance extract arrives every business day, usually empty, so neither the audit nor the file names show which days had a flag.
+- **The load audit shows which days had a flag.** The compliance extract arrives every business day, usually empty, so the file names don't show when a flag was raised, but the audit's row counts do: a flags file with a row loaded was a flag day. Only the transform service and admins read `LOAD_AUDIT`, and both can already read the flags. Any view built on the audit for other roles leaves out the compliance source's row counts.
 
 ## Silver
 
@@ -624,12 +695,13 @@ dbt builds silver in two steps, both in the `SILVER` schema:
 | `ACCOUNTS` | Account | Custodian accounts | |
 | `POSITIONS_DAILY` | Account, security and business date | Custodian positions | Derived price, average cost per share and unrealized gain |
 | `TRANSACTIONS` | Transaction | Custodian transactions | Correctly signed amounts and one Mountain Time timestamp |
-| `PRICES_DAILY` | Security and business date | Marketplace closes | The close every end-of-day valuation uses. Each daily run adds one date and never changes an earlier one (see [Streaming](#streaming)). |
+| `PRICES_DAILY` | Security and business date | Yahoo Finance closes, from bronze | The close every end-of-day valuation uses. Each daily run adds one date and never changes an earlier one (see [Streaming](#streaming)). |
 | `FILINGS`, `FILING_CHUNKS` | Filing; passage of filing text | Marketplace | Only the company universe. Risk-factor and MD&A text is split into passages for search. |
 | `IPS_TERMS` | Investment policy statement | Documents stage | Fields extracted with `AI_EXTRACT` |
 | `IPS_PASSAGES` | Section of an investment policy statement | Documents stage | The latest version of each statement, parsed with `AI_PARSE_DOCUMENT`, split at its section headings and redacted |
 | `NOTES` | Note or email | CRM notes | The original text and a redacted copy |
-| `CLIENT_PASSAGES` | Passage of client text | `NOTES`, `IPS_PASSAGES` and approved outreach from the review queue | Redacted text only, with household, document type and date, for the client documents search |
+| `CALLS` | Recorded call | Call transcripts | Client, household, advisor, direction, start and length, and the original and redacted transcript |
+| `CLIENT_PASSAGES` | Passage of client text | `NOTES`, `CALLS`, `IPS_PASSAGES` and approved outreach from the review queue | Redacted text only, with household, document type and date, for the client documents search |
 | `AML_FLAGS`, `AML_FLAG_TRANSACTIONS` | Flag; flagged transaction | Compliance extract | The AML-only row access policy |
 
 Four dbt seeds hold reference data: the company universe, the fee schedule, old tickers mapped to current ones with the dates each mapping applies, and the label variants mapped to standard codes. Seeds load straight into `SILVER`. They're written and reviewed in the repo, so there's no raw copy for bronze to keep.
@@ -648,7 +720,7 @@ The sources never omit a value. What they send can be badly formatted, wrong, or
 | Label variants | `moderate-growth`, `MOD_GROWTH` | Map each label to one code |
 | Percentages in several forms | `0.50`, `fifty percent` | Convert to a number from 0 to 100 |
 | A value split across two columns | Trade date and Eastern time; office code and account; area code and number | Combine into one Mountain Time timestamp, one account number and one phone number |
-| Tax IDs in note text | `900 12 3456` | `AI_REDACT`, then a pattern pass for formats it might miss |
+| Tax IDs in note and transcript text | `900 12 3456` | `AI_REDACT`, then a pattern pass for formats it might miss |
 | Duplicates and restated files | One trade sent twice; a `_v2` positions file | Keep one row per key, from the latest version |
 | Closed positions left in the file | A quantity of 0 | Drop the row |
 
@@ -679,7 +751,8 @@ Both AI models are incremental with full refresh disabled, so each document is s
 - **`IPS_TERMS`.** `AI_EXTRACT` reads each new PDF from the documents stage's directory table. The cleaning rules then standardize the percentages it returns.
 - **`IPS_PASSAGES`.** `AI_PARSE_DOCUMENT` reads each new PDF in layout mode, which keeps its headings as markdown. The text is split at those headings, one passage per section, and `AI_REDACT` removes names, account numbers and other personal data. Only the latest version of each household's statement is kept, and the PDF on the stage remains the original.
 - **`NOTES`.** `AI_REDACT` replaces personal data in each new note, and a pattern pass catches tax ID formats it might miss. The original text is kept, tagged `UNREDACTED_TEXT`, so only compliance and the transform service can read it. Search indexes only the redacted copy.
-- **`CLIENT_PASSAGES`.** Everything the client documents search indexes, in one table: redacted notes and emails, investment policy statement passages, and outreach once a branch manager approves it, redacted the same way. Drafts awaiting review or rejected never reach it. Long text is split so that each passage stays within about 512 tokens, Snowflake's guidance for search. Each passage carries its household, document type and date, so the agent can narrow a search to one household or one kind of document, and look up client names through text-to-SQL under the usual masking. The model is incremental, so the index embeds only new passages.
+- **`CALLS`.** The same for call transcripts: `AI_REDACT` and the pattern pass, with the original tagged `UNREDACTED_TEXT`. A call keeps its client, household, advisor, direction, start time and length as columns, so an advisor can ask what a client said and when, through text-to-SQL as well as search.
+- **`CLIENT_PASSAGES`.** Everything the client documents search indexes, in one table: redacted notes and emails, call transcripts, investment policy statement passages, and outreach once a branch manager approves it, redacted the same way. Drafts awaiting review or rejected never reach it. Long text is split so that each passage stays within about 512 tokens, Snowflake's guidance for search. Each passage carries its household, document type and date, so the agent can narrow a search to one household or one kind of document, and look up client names through text-to-SQL under the usual masking. The model is incremental, so the index embeds only new passages.
 
 ### Governance
 
@@ -705,7 +778,7 @@ Two things stream: price ticks and trades. One Python producer, which Prefect st
 
 ### The price series
 
-Every end-of-day price is a real Marketplace close. On days the stream runs, simulated ticks fill in the prices between closes.
+Every end-of-day price is a real close from Yahoo Finance. On days the stream runs, simulated ticks fill in the prices between closes.
 
 | Day | End-of-day price | Intraday ticks |
 |---|---|---|
@@ -722,8 +795,9 @@ Every end-of-day price is a real Marketplace close. On days the stream runs, sim
 
 ### The producer
 
-- **Rates.** 104 securities every five seconds is about 1,250 ticks a minute. Trades arrive a few a minute, at the latest tick price, for accounts chosen at random.
-- **Business date.** The streaming flow takes a business date, like the daily flow. It defaults to the current trading day, or the next one when the market is closed, so a demo can run at any time. Tick timestamps are the actual time they were sent.
+- **Rates.** 101 securities every five seconds is about 1,210 ticks a minute. Trades arrive a few a minute, at the latest tick price, for accounts chosen at random.
+- **Business date.** The streaming flow takes a business date, like the daily flow. It defaults to the first trading day after the demo's today: the day the next daily run will load. That day has no recorded close yet and no custodian files, so streamed ticks never contradict a real close and streamed trades are never counted twice. A demo can run at any time of the real day. A later session, before the listing moves on, streams the same business date and continues its walk from where the last session stopped. Tick timestamps are the actual time they were sent.
+- **Early closes.** The producer stops at 1:00 p.m. Eastern on an early close, which it reads from the same holiday file as the fetcher.
 - **Channels and restarts.** Each table has one channel. Every row carries a sequence number as its offset. After a restart, the producer asks the channel for its last committed offset and resumes from the next row.
 - **Planted problems.** One trade is sent twice, and a few trades carry malformed tickers, as in the batch sources (see [Silver](#silver)).
 
@@ -797,7 +871,7 @@ Filing research, such as new risk language, lives in the `AI` schema (see [AI la
 - **Daily return** is the change in market value, minus net flows, divided by the prior day's market value. Net flows are deposits minus withdrawals, treated as arriving at the end of the day. Fees aren't flows, so returns are net of fees. Dividends and interest stay in the account as cash, so they count as return.
 - **Period returns** link daily returns: multiply each day's 1 plus return, then subtract 1.
 - **Weight** is a position's market value divided by its household's.
-- **Concentration** compares each individual stock's weight with the household's limit: from its investment policy statement if there is one, otherwise the firm-wide 10%. ETFs are diversified, so they're not held to the single-position limit.
+- **Concentration** compares each individual stock's weight across all of the household's accounts with the household's limit: from its investment policy statement if there is one, otherwise the firm-wide 10%. A stock over the limit is an alert in `ALERTS`. One account can hold far more of a stock than the household does, and the limit is the household's, so an account-level weight never raises an alert by itself. ETFs are diversified, so they're not held to the single-position limit.
 - **Allocation drift** is actual weight minus target, by asset class. The target comes from the investment policy statement if there is one, otherwise from the model portfolio.
 - **Fees** are charged quarterly in advance on the household's AUM at the end of the prior quarter, using the tiered schedule. A dbt test checks that each fee charged in the transactions matches the fee due.
 
@@ -841,7 +915,7 @@ Every sensitive column carries the `PII` tag, with a value that says what it hol
 | `TAX_ID` | Tax IDs | Shown | Shown | Shown | Last four digits: `***-**-3456` | `[WITHHELD]` | `[WITHHELD]` |
 | `DATE_OF_BIRTH` | Dates of birth | Shown | Shown | Shown | Shown | Null | Null |
 | `ACCOUNT_NUMBER` | Account numbers | Shown | Shown | Shown | Shown | `[WITHHELD]` | `[WITHHELD]` |
-| `UNREDACTED_TEXT` | The original text of notes and emails | Shown | Shown | `[WITHHELD]` | `[WITHHELD]` | `[WITHHELD]` | `[WITHHELD]` |
+| `UNREDACTED_TEXT` | The original text of notes, emails and call transcripts | Shown | Shown | `[WITHHELD]` | `[WITHHELD]` | `[WITHHELD]` | `[WITHHELD]` |
 | `RAW_RECORD` | Whole JSON records in bronze | Shown | Null | Null | Null | Null | Null |
 
 The Advisor column applies to the advisor's own clients. For any other household, an advisor sees what a branch manager sees.

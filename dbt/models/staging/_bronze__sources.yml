@@ -1,0 +1,37 @@
+version: 2
+
+# Every bronze table, as the batch flow loads it (snowflake/bronze/). Step 2 reads the market
+# data tables and LOAD_AUDIT; silver reads the rest from step 3 on.
+sources:
+  - name: bronze
+    database: WEALTH
+    schema: BRONZE
+    tables:
+      - name: yahoo_prices
+        identifier: YAHOO_PRICES
+      - name: yahoo_actions
+        identifier: YAHOO_ACTIONS
+      - name: load_audit
+        identifier: LOAD_AUDIT
+      - name: custodian_accounts
+        identifier: CUSTODIAN_ACCOUNTS
+      - name: custodian_positions
+        identifier: CUSTODIAN_POSITIONS
+      - name: custodian_transactions
+        identifier: CUSTODIAN_TRANSACTIONS
+      - name: compliance_flags
+        identifier: COMPLIANCE_FLAGS
+      - name: compliance_flag_transactions
+        identifier: COMPLIANCE_FLAG_TRANSACTIONS
+      - name: crm_clients
+        identifier: CRM_CLIENTS
+      - name: crm_households
+        identifier: CRM_HOUSEHOLDS
+      - name: crm_advisors
+        identifier: CRM_ADVISORS
+      - name: crm_branches
+        identifier: CRM_BRANCHES
+      - name: crm_notes
+        identifier: CRM_NOTES
+      - name: phone_calls
+        identifier: PHONE_CALLS

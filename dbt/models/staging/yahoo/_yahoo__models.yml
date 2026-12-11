@@ -1,0 +1,46 @@
+version: 2
+
+models:
+  - name: stg_yahoo__prices
+    description: >-
+      Yahoo's daily prices, typed and rounded to four decimals, one row per bronze row. Read only by
+      PRICES_DAILY, which keeps each date's latest loaded version.
+    columns:
+      - name: ticker
+        data_tests: [not_null]
+      - name: price_date
+        data_tests: [not_null]
+      - name: close
+        description: The close every valuation uses, rounded to the cent.
+        data_tests: [not_null]
+      - name: close_as_sent
+        description: >-
+          Yahoo's close to four decimals, before rounding. Off a whole cent on one day is a quirk,
+          such as a half-cent last trade; on two or more days, the history was divided by a split.
+      - name: volume
+        data_tests: [not_null]
+      - name: _business_date
+        description: The business date in the file's name.
+        data_tests: [not_null]
+      - name: _file_version
+        data_tests: [not_null]
+
+  - name: stg_yahoo__actions
+    description: >-
+      Yahoo's dividends, splits and fund capital gains, typed, one row per bronze row. The same
+      action appears once for each file whose ten-day window covers it; _business_date is the day
+      it was seen.
+    columns:
+      - name: ticker
+        data_tests: [not_null]
+      - name: action_date
+        data_tests: [not_null]
+      - name: action_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [DIVIDEND, SPLIT, CAPITAL_GAIN]
+      - name: value
+        data_tests: [not_null]
+      - name: _business_date
+        data_tests: [not_null]

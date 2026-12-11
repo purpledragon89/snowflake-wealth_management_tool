@@ -1,7 +1,7 @@
 """Settings, read from pipeline/.env and then the environment.
 
-Every setting has a working default except the account and the Marketplace database. The
-steps that connect to Snowflake check for those (build plan, steps 3 and 5).
+Every setting has a working default except the account, the Marketplace database and the notes
+model. The steps that need them check for them (build plan, steps 3, 5 and 14).
 """
 
 from datetime import date
@@ -34,9 +34,15 @@ class Settings(BaseSettings):
 
     holidays_file: Path = REPO_DIR / "dbt" / "seeds" / "market_holidays.csv"
     universe_file: Path = REPO_DIR / "dbt" / "seeds" / "universe.csv"
+    fee_schedule_file: Path = REPO_DIR / "dbt" / "seeds" / "fee_schedule.csv"
+    dbt_dir: Path = REPO_DIR / "dbt"
     out_dir: Path = PIPELINE_DIR / "out"
 
-    @field_validator("snowflake_account", "marketplace_db", mode="before")
+    # The model that writes notes, emails and call transcripts: claude-sonnet-4-5 (build step 14).
+    # Until it's set, those steps write nothing and make no AI calls.
+    notes_model: str | None = None
+
+    @field_validator("snowflake_account", "marketplace_db", "notes_model", mode="before")
     @classmethod
     def _empty_str_to_none(cls, value: object) -> object:
         if isinstance(value, str):
@@ -44,14 +50,19 @@ class Settings(BaseSettings):
             return stripped or None
         return value
 
-    @field_validator("svc_ingest_key", "svc_transform_key", "holidays_file", "universe_file", "out_dir", mode="before")
+    @field_validator(
+        "svc_ingest_key", "svc_transform_key", "holidays_file", "universe_file", "fee_schedule_file", "dbt_dir", "out_dir",
+        mode="before",
+    )
     @classmethod
     def _reject_empty_path(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             raise ValueError("path cannot be empty")
         return value
 
-    @field_validator("svc_ingest_key", "svc_transform_key", "holidays_file", "universe_file", "out_dir")
+    @field_validator(
+        "svc_ingest_key", "svc_transform_key", "holidays_file", "universe_file", "fee_schedule_file", "dbt_dir", "out_dir"
+    )
     @classmethod
     def _expand_home(cls, path: Path) -> Path:
         return path.expanduser()

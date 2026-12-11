@@ -17,7 +17,10 @@ SETTING_NAMES = [
     "WORLD_SEED",
     "HOLIDAYS_FILE",
     "UNIVERSE_FILE",
+    "FEE_SCHEDULE_FILE",
+    "DBT_DIR",
     "OUT_DIR",
+    "NOTES_MODEL",
 ]
 
 

@@ -71,4 +71,7 @@ printf '%s\n' \
   '{"client_id":"ZZTEST-C3","status":"ACTIVE","tags":[]}' \
   '{"client_id":"ZZTEST-C4","status":' | gz clients_malformed.json.gz
 
+# No records at all: the gzip of nothing, as the CRM writes on a day when no record changed.
+printf '' | gz clients_empty.json.gz
+
 ls "$out"

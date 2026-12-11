@@ -99,18 +99,18 @@ For each note the generator picks for planted PII (about one in ten), the prompt
 - **No sign-up and no key,** so no secret sits on my machine for it.
 - **Tickers in the universe's format.** Yahoo writes Berkshire as `BRK-B`, so the universe needs no `provider_ticker` column.
 - **Dividends and splits with the prices.** One `yf.download` call with `actions=True` returns all three.
-- **Light use.** A download makes about one request per ticker, so each day costs about 103 requests, and the six-month backfill about the same.
+- **Light use.** A download makes about one request per ticker, so each day costs about 101 requests, and the six-month backfill about the same.
 
 **What it costs, and how the plan handles each:**
 
 | Cost | Handling |
 |---|---|
-| **Not unlimited.** Yahoo publishes no rate limits and throttles by IP address, and yfinance raises `YFRateLimitError` when that happens. | About 103 requests a day is light use. A throttled fetch waits and retries, like an unpublished close (Part G). |
+| **Not unlimited.** Yahoo publishes no rate limits and throttles by IP address, and yfinance raises `YFRateLimitError` when that happens. | About 101 requests a day is light use. A throttled fetch waits and retries, like an unpublished close (Part G). |
 | **Unofficial.** Yahoo can change its endpoints at any time, and yfinance has broken and been patched several times. Current releases depend on `curl_cffi` to keep working. | The version is pinned in `uv.lock`. A break shows up as the fetch step failing, never as wrong data, and the fix is upgrading the pinned version. If yfinance stops working for good, Massive's free plan is the fallback. Its terms allow personal use and it needs a key. Switching changes only the fetcher and the staging views. |
 | **`auto_adjust` now defaults to `True`,** which replaces Close with a dividend-adjusted price | The fetcher always passes `auto_adjust=False`, and a pytest checks that it does. |
 | **Yahoo's Close is split-adjusted,** even with `auto_adjust=False` | Decision 8 |
 | **No pay dates for dividends** | Decision 3 |
-| **Yahoo's figures carry float noise,** such as `231.17999267578125` | Staging rounds to four decimals. A test checks that every close is within 0.0001 of a whole cent. |
+| **Yahoo's figures carry float noise,** such as `231.17999267578125` | Staging rounds prices to four decimals, and rounds the close that valuations use to the cent. A test fails any ticker whose closes are off a whole cent on two or more days, which is how a history divided by a later split shows. One such day is a quirk, such as PLTR's half-cent close of 137.415 on 2026-05-21, and the rounding absorbs it (decided 2026-12-10). |
 | **The data can't be republished** | No price data is committed. That includes the pytest fixtures, which use made-up prices, and `pipeline/out/`, which goes in `.gitignore`. The README shows only a few illustrative rows. |
 
 How to defend it: for a personal demo, an unofficial library over a free source is fine as long as the pipeline fails loudly when it breaks. A firm would license its prices (Decision 1).
@@ -124,6 +124,11 @@ Yahoo's Close is adjusted for every split after its date, even with `auto_adjust
 - **Each date's prices are fetched once** (Part G), so a later split can't rewrite a close that's already recorded.
 - **Bad values still get caught.** A dbt test on `PRICES_DAILY` fails if any close moves by more than 40% from the previous trading day. With no splits, that's almost certainly bad data, which Yahoo occasionally serves.
 - **Adj Close is kept in bronze** for reference, and nothing reads it.
+- **Found in the download, 2026-12-10:**
+  - **Yahoo records a spin-off as a split,** with a fractional ratio, and adjusts the earlier closes by it: FDX 1.241 on 2026-06-01 (FedEx Freight) and SPGI 1.057 on 2026-07-01. A spin-off is treated as a split.
+  - **A split after the window, before the download, divides the whole history,** as SNDK's 8-for-1 did. It's in no actions file in the window, so the sign is closes off a whole cent, such as 588.73 / 8 = 73.59125. `check-market` and a dbt test fail any ticker with closes off a whole cent on two or more days. One such day is a quirk, such as PLTR's half-cent close on 2026-05-21, and staging rounds the close to the cent.
+  - **Dropped:** BKNG (25-for-1 on 2026-04-06) and FDX, S&P 100 members, with no replacement; SPGI and SNDK, two of the step 16 picks, replaced by the next two that pass, MPC and SYK (decided 2026-12-10). The universe is 97 companies and four ETFs, 101 tickers.
+  - **The same lag applies going forward.** The demo runs about 91 days behind, so a split today is already in the closes Yahoo sends for business dates up to three months before it, and the split in the actions file arrives only when the demo reaches its date. Until then, the closes drop by the ratio from one business date to the next. The 40% test catches a split of 5-for-3 or more, and the whole-cent test most others, such as a 3-for-2, within a few days. Not built: a check of each day's download against splits after its business date.
 
 ### 9. Trading days come from a holiday file in the repo
 
@@ -193,6 +198,8 @@ Run with `snowflake/tests/probe_marketplace.sql`, read-only, as ACCOUNTADMIN.
   - **Six have only one 10-K since 2024 in the item table:** GE, INTC, MCD, C, MS and COP. Some of their Item 7s run to millions of characters, which looks like a split that swallowed the rest of the filing.
   - **ExxonMobil changed CIK.** It reorganized under a holding company on 2026-07-01 (an 8-K12B). `COMPANY_INDEX` gives the new CIK, 0002115436, but every 10-K so far is under the old one, 0000034088. Joining XOM to its filings needs a predecessor mapping, like the ticker aliases.
   - **The options,** for the filings step: find the items in the full text with a regular expression for these 14 only, fetch the exhibit from EDGAR, or leave them out of the risk-language comparison and say so. Silver's test checks every 10-K for both items with a minimum length, so the gaps show up as failures, not as silently empty answers.
+  - **Decided 2026-12-10: replace them.** The 14 leave the universe, and the next 14 largest S&P 500 companies on 2026-09-09 whose filings pass the same rule take their place (build plan, step 16; `snowflake/tests/probe_universe.sql`).
+  - **Probe results, 2026-12-10.** The rule fails exactly the 14 above. By market value on 2026-09-09, the picks are DELL ($340B), PANW, SNDK, ANET, STX, ADI, WDC, GLW, TJX, VRTX, PLD, SPGI, PH and FTNT ($116B). Passed over on the way: KLAC, CRWD and MRVL for a daily move over 40%, which in the listing's unadjusted closes most likely means a split; WELL, ETN and PGR for filings without both items; NEM and CB for an item over a million characters. The next that would pass were MPC, SYK and ADP. After the price download, SPGI and SNDK were dropped for a split (Decision 8), and MPC and SYK took their places. The probe's market-value query guessed the columns of `SEC_REPORT_ATTRIBUTES` and `SEC_REPORT_INDEX` correctly.
 - **Share classes are written two ways in the same listing.** The price view writes `BRK.B`; `COMPANY_INDEX` writes `BRK-B`, like Yahoo and the universe. The CIK lookup matches the universe's ticker as it is, on US exchanges only, because other exchanges reuse tickers such as `ABT` and `MRK`.
 - **The columns** of the views silver will read: `SEC_CORPORATE_REPORT_INDEX` (`CIK`, `COMPANY_NAME`, `ADSH`, `FILED_DATE`, `FORM_TYPE`, `FISCAL_PERIOD`, `FISCAL_YEAR`), `SEC_CORPORATE_REPORT_ITEM_ATTRIBUTES` (as above, plus `CIK`, `ADSH`, `FILED_DATE`, `FORM_TYPE`, `FISCAL_YEAR`), and `COMPANY_INDEX` (`COMPANY_ID`, `COMPANY_NAME`, `CIK`, `PRIMARY_TICKER`, `PRIMARY_EXCHANGE_CODE`, among others).
 
@@ -385,7 +392,7 @@ daily_batch(business_date)    also runnable by hand for one date
                                   no prices yet, retries 8 times, 30 minutes apart
   2 load_market       ingest      PUT, then COPY and audit the two market files
   3 record_closes     transform   dbt build --select stg_yahoo__prices stg_yahoo__actions prices_daily
-                                  --vars through_date; fails unless all 103 closes were recorded,
+                                  --vars through_date; fails unless all 101 closes were recorded,
                                   or if a universe ticker split
   Then the synthetic sources:
   4 replay            transform   reads PRICES_DAILY and the dividends (and later STREAM_TRADES);
@@ -434,7 +441,7 @@ The ledger works like this:
 - **Calls.** `AI_COMPLETE` runs as the transform service on `AI_WH`, about 10 prompts per query, through a bound `VALUES` list. It uses a JSON response format with `channel`, `subject` and `body`.
 - **Prompts.** Each prompt includes the household's profile and its recent events from the replay: a sharp drop in a holding, a large deposit, a rebalance, a birthday, a change of beneficiary.
 - **Planted PII** is added after the model writes the body (Decision 6).
-- **Model.** Chosen at build time by comparing three sample notes per candidate model. Estimate the cost from the first 20 notes before running the rest.
+- **Model.** `claude-sonnet-4-5`, chosen 2026-12-10 without a sample comparison (`wealth notes-sample` stays for one). Estimate the cost from the first 20 notes before running the rest. Call transcripts (spec, 14) use the same model.
 - **A failed upload doesn't pay twice.** The file is written locally first, so a retry uploads that file instead of calling the model again.
 
 ## Part D: dbt in step 2
@@ -496,9 +503,9 @@ QUALIFY COUNT(*) OVER (PARTITION BY l._business_date) = (SELECT COUNT(*) FROM {{
   - Every manifest file has a `LOADED` audit row.
   - No `_file_name` and `_file_row_number` pair repeats.
   - Each entity's row counts are within 10% of the spec's targets.
-  - `PRICES_DAILY` has 103 closes on every trading day in the window, by `MARKET_HOLIDAYS`, and none on any other date.
+  - `PRICES_DAILY` has 101 closes on every trading day in the window, by `MARKET_HOLIDAYS`, and none on any other date.
   - Every price row's own date equals the business date in its file name.
-  - Every close is within 0.0001 of a whole cent, and none moves more than 40% from the previous trading day (Decision 8).
+  - No ticker has closes off a whole cent on two or more days, and no close moves more than 40% from the previous trading day (Decision 8).
   - No universe ticker has a split in the window.
   
   Before the backfill has run, these print `SKIP:`.
@@ -515,7 +522,7 @@ QUALIFY COUNT(*) OVER (PARTITION BY l._business_date) = (SELECT COUNT(*) FROM {{
   - A missing ticker on a trading day raises a retryable error and writes no file.
   - A rate-limit error waits and retries.
   - A date whose files are already on the stage makes no request.
-- **A live smoke test**, run only when asked (`pytest -m live`): one past trading day returns closes for all 103 tickers, including the four ETFs and `BRK-B`, and a dividend known to fall in the window appears.
+- **A live smoke test**, run only when asked (`pytest -m live`): one past trading day returns closes for all 101 tickers, including the four ETFs and `BRK-B`, and a dividend known to fall in the window appears.
 
 - **Determinism:**
   - Generating a date twice gives byte-identical files.
@@ -552,8 +559,8 @@ Yahoo writes share classes with a hyphen, as the universe does, so the same tick
 
 - **The list:** the Wikipedia S&P 100 article as it stood at the end of 2026-09-09, revision 1374089400: 101 tickers, Alphabet's two classes included. Its table says "as of 2025-09-22" and carries an out-of-date warning, so every change recorded in its edit history since then was checked against S&P Dow Jones Indices' own announcements: UBER for CHTR (2025-09-22), MU, LRCX, AMAT and GEV for PYPL, AIG, MET and TGT (2026-03-23), BK renamed BNY (2026-05-21), and HONA for HON (2026-06-29 and 30). December 2025 had no S&P 100 change. S&P announced the September rebalance on 2026-09-04, effective 2026-09-21, so NKE, SPG and CL are still in, and DELL, PANW, ANET and SNDK aren't.
 - **Not a second list.** iShares' holdings file for its S&P 100 ETF, OEF, would have been the independent check, but its site returns a page instead of the file to scripts.
-- **Left out:** GOOG, because one class per company is held, and HONA, Honeywell Aerospace, a member on 2026-09-09 whose first close on Yahoo is 2026-06-15, inside the history window. That leaves 99 companies and the four ETFs, 103 tickers.
-- **BNY** has closes for the whole window on Yahoo under its new ticker, so the rename needs nothing for prices. A custodian file from before 2026-05-21 could still say `BK`, which is what the ticker aliases are for.
+- **Left out:** GOOG, because one class per company is held, and HONA, Honeywell Aerospace, a member on 2026-09-09 whose first close on Yahoo is 2026-06-15, inside the history window. That left 99 companies and the four ETFs, 103 tickers, before step 16 and Decision 8 made it 97 companies, 101 tickers.
+- **BNY** has closes for the whole window on Yahoo under its new ticker, so the rename needs nothing for prices. A custodian file from before 2026-05-21 could still say `BK`, which is what the ticker aliases were for. BNY has since left the universe (build plan, step 16), and the `BK` alias with it.
 - **CIKs** come from `COMPANY_INDEX`, US exchanges only: one per company. XOM's is its new holding company's (Part A, Results).
 
 ### 2. Closing prices, dividends and splits (Yahoo Finance, through landing)
@@ -748,11 +755,11 @@ ADV-005,HH-00045,secondary
 
 ### 9. Investment policy statements
 
-**On the stage.** `LANDING.DOCS_STAGE/ips/ips_HH-00045_2026-03-14_v1.pdf`, one or two pages. Its text, as `AI_PARSE_DOCUMENT` in layout mode should return it:
+**On the stage.** `LANDING.DOCS_STAGE/ips/ips_HH-00045_2026-03-02_v1.pdf`, one or two pages. Its text, as `AI_PARSE_DOCUMENT` in layout mode should return it:
 
 ```text
 # Investment Policy Statement
-Whitfield Household (HH-00045)    Effective date: March 14, 2026
+Whitfield Household (HH-00045)    Effective date: March 2, 2026
 Clients: Dana Whitfield, Jordan Whitfield    Advisor: Priya Raman
 
 ## 1. Objective
@@ -778,13 +785,13 @@ No tobacco companies.
 
 | `RELATIVE_PATH` | `SIZE` | `LAST_MODIFIED` | `MD5` |
 |---|---|---|---|
-| ips/ips_HH-00045_2026-03-14_v1.pdf | 41872 | 2026-12-07 07:12:44 -07:00 | 9b1c… |
+| ips/ips_HH-00045_2026-03-02_v1.pdf | 41872 | 2026-12-07 07:12:44 -07:00 | 9b1c… |
 
 **In silver.** Built in step 3: `IPS_TERMS` and `IPS_PASSAGES`.
 
 | `household_id` | `effective_date` | `target_allocation` | `max_position_pct` | `restrictions` |
 |---|---|---|---|---|
-| HH-00045 | 2026-03-14 | `{"us_equity":50,"intl_equity":15,"bonds":30,"cash":5}` | 10 | `["no tobacco"]` |
+| HH-00045 | 2026-03-02 | `{"us_equity":50,"intl_equity":15,"bonds":30,"cash":5}` | 10 | `["no tobacco"]` |
 
 | `household_id` | `doc_type` | `section` | `passage_text` |
 |---|---|---|---|
@@ -858,7 +865,7 @@ There's no sign-up and no key. One step comes first: add `pipeline/out/` to `.gi
 |---|---|
 | ETF coverage | SPY, QQQ, EFA and AGG have closes |
 | How share classes are written | `BRK-B` returns closes |
-| Ticker coverage | All 103 tickers have a close on every trading day in the window, by the holiday file |
+| Ticker coverage | All 101 tickers have a close on every trading day in the window, by the holiday file |
 | What "close" means | Compare AAPL's and SPY's Close on one date with the official closing price the listing exchange publishes for that date. A difference of a cent or more means Close isn't the closing auction price, and the caveats say so. |
 | Dividend adjustment | With `auto_adjust=False`, Close and Adj Close differ before a dividend in the window, which shows that Close isn't dividend-adjusted |
 | When a day's close appears | Fetch the same day at about two hours after the close, and again at 07:00 Mountain the next morning |
@@ -893,7 +900,7 @@ One download of AAPL, `BRK-B`, SPY and JNJ from 2026-11-16 to 2026-12-08, about 
 
 **The backfill** makes one download for the 126 days plus the nine trading days before them, which fill the first date's window, then writes it out by date: a prices file and an actions file for each date. Everything in it was already published, so every dividend counts as seen on its ex-dividend date.
 
-**Each day** costs one download, about 103 requests.
+**Each day** costs one download, about 101 requests.
 
 ## Docs to update once the decisions are made
 
@@ -912,7 +919,7 @@ One download of AAPL, `BRK-B`, SPY and JNJ from 2026-11-16 to 2026-12-08, about 
 - **README, Load audit:** correct the claim that the audit doesn't reveal flag days (Decision 5).
 - **README, Getting started:** add step 2: the listing, `run_step2.sh`, the Prefect server and `first_run`.
 - **README, dates (Decision 1):** the Dates caveat is written (2026-12-09). Still to change: the Company universe's "as published in December 2026" and the Scale caveat's copy of it, the survivorship paragraph's "two years", and the streaming producer's default business date, which becomes the demo's today.
-- **README, the universe:** 99 companies, not 100, as of 2026-09-09, with HONA left out and why; 103 securities in Streaming's tick rate; and the filing-coverage gaps for 14 companies, once the filings step decides what to do about them.
+- **README, the universe:** 97 companies, not 100, as of 2026-09-09, with HONA left out and why, and BKNG and FDX dropped for a split; 101 securities in Streaming's tick rate; and the filing-coverage gaps for 14 companies, once the filings step decides what to do about them.
 - **Spec:**
   - Every date moves back 13 weeks, picked by hand so none lands on a holiday (Decision 1).
   - §2–3: closes come from Yahoo Finance with the columns in Part F, and the volume is 126 trading days, not the two years it says now. Nothing needs prices older than the six months of history.

@@ -4,7 +4,7 @@
 --   dir=$(mktemp -d)
 --   snowflake/tests/make_step2_files.sh "$dir"
 --   snow sql -c wealth_admin -f snowflake/tests/test_step2.sql -D marketplace_db=SNOWFLAKE_CURATED_DATA_FREE \
---     -D files_dir="$dir" -D universe_size=103
+--     -D files_dir="$dir" -D universe_size=101
 -- Run it as your admin login, which holds ACCOUNTADMIN.
 --
 -- Each check prints rows that start with PASS, FAIL or SKIP and a colon. Some checks pin down
@@ -20,9 +20,11 @@
 -- test makes is named ZZ_TEST or zz_test, and it removes all of it first, in case an earlier
 -- run stopped partway, and again at the end.
 --
--- The checks under "After the backfill" print SKIP until step 5 loads the price history. Later
--- steps add the rest of design plan Part E's list: PRICES_DAILY against MARKET_HOLIDAYS and the
--- 40% move (step 6), each entity's row counts (step 11) and the mappings (step 12).
+-- The checks under "After the backfill" print SKIP until the flow has loaded the history: the
+-- price history, PRICES_DAILY and DEMO_TODAY, every delivered file's audit row, and each
+-- entity's row count against the spec. The mapping checks print SKIP until
+-- run_step2.sh --mappings has loaded them. They run as SECURITYADMIN, the only role that reads
+-- the mapping tables.
 
 USE SECONDARY ROLES NONE;
 
@@ -111,6 +113,7 @@ WITH expected AS (
     ('CRM_ADVISORS',                 'RAW'),
     ('CRM_BRANCHES',                 'RAW'),
     ('CRM_NOTES',                    'RAW'),
+    ('PHONE_CALLS',                  'RAW'),
     ('YAHOO_PRICES',                 'TICKER,PRICE_DATE,OPEN,HIGH,LOW,CLOSE,ADJ_CLOSE,VOLUME'),
     ('YAHOO_ACTIONS',                'TICKER,ACTION_DATE,ACTION_TYPE,VALUE')
     AS e (table_name, column_list)
@@ -128,7 +131,7 @@ problems AS (
   WHERE a.column_list IS DISTINCT FROM e.column_list || ',_FILE_NAME,_FILE_ROW_NUMBER,_FILE_LAST_MODIFIED,_LOADED_AT'
 )
 SELECT IFF(COUNT(*) = 0,
-  'PASS: the 12 bronze batch tables have their file''s columns in order, then the four file columns',
+  'PASS: the 13 bronze batch tables have their file''s columns in order, then the four file columns',
   'FAIL: ' || LISTAGG(problem, '; ')) AS result
 FROM problems;
 
@@ -141,7 +144,7 @@ WHERE table_schema = 'BRONZE'
   AND table_name IN ('CUSTODIAN_ACCOUNTS', 'CUSTODIAN_POSITIONS', 'CUSTODIAN_TRANSACTIONS',
                      'COMPLIANCE_FLAGS', 'COMPLIANCE_FLAG_TRANSACTIONS', 'CRM_CLIENTS',
                      'CRM_HOUSEHOLDS', 'CRM_ADVISORS', 'CRM_BRANCHES', 'CRM_NOTES',
-                     'YAHOO_PRICES', 'YAHOO_ACTIONS')
+                     'PHONE_CALLS', 'YAHOO_PRICES', 'YAHOO_ACTIONS')
   AND data_type <> CASE column_name
                      WHEN '_FILE_NAME'          THEN 'TEXT'
                      WHEN '_FILE_ROW_NUMBER'    THEN 'NUMBER'
@@ -175,7 +178,8 @@ WITH expected AS (
     ('COMPLIANCE_FLAGS',       'ACCOUNT_NUMBER', 'GOVERNANCE.TAGS.PII', 'ACCOUNT_NUMBER'),
     ('CRM_CLIENTS',            'RAW',            'GOVERNANCE.TAGS.PII', 'RAW_RECORD'),
     ('CRM_HOUSEHOLDS',         'RAW',            'GOVERNANCE.TAGS.PII', 'RAW_RECORD'),
-    ('CRM_NOTES',              'RAW',            'GOVERNANCE.TAGS.PII', 'RAW_RECORD')
+    ('CRM_NOTES',              'RAW',            'GOVERNANCE.TAGS.PII', 'RAW_RECORD'),
+    ('PHONE_CALLS',            'RAW',            'GOVERNANCE.TAGS.PII', 'RAW_RECORD')
     AS e (table_name, column_name, tag, tag_value)
 ),
 refs AS (
@@ -189,6 +193,7 @@ refs AS (
   UNION ALL SELECT * FROM TABLE(WEALTH.INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS('WEALTH.BRONZE.CRM_ADVISORS', 'table'))
   UNION ALL SELECT * FROM TABLE(WEALTH.INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS('WEALTH.BRONZE.CRM_BRANCHES', 'table'))
   UNION ALL SELECT * FROM TABLE(WEALTH.INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS('WEALTH.BRONZE.CRM_NOTES', 'table'))
+  UNION ALL SELECT * FROM TABLE(WEALTH.INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS('WEALTH.BRONZE.PHONE_CALLS', 'table'))
   UNION ALL SELECT * FROM TABLE(WEALTH.INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS('WEALTH.BRONZE.YAHOO_PRICES', 'table'))
   UNION ALL SELECT * FROM TABLE(WEALTH.INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS('WEALTH.BRONZE.YAHOO_ACTIONS', 'table'))
   UNION ALL SELECT * FROM TABLE(WEALTH.INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS('WEALTH.BRONZE.LOAD_AUDIT', 'table'))
@@ -211,7 +216,7 @@ problems AS (
   WHERE a.tag_value IS DISTINCT FROM e.tag_value
 )
 SELECT IFF(COUNT(*) = 0,
-  'PASS: the PII tag is on the 8 account-number and raw-record columns, and no other bronze column carries a tag',
+  'PASS: the PII tag is on the 9 account-number and raw-record columns, and no other bronze column carries a tag',
   'FAIL: ' || LISTAGG(problem, '; ')) AS result
 FROM problems;
 
@@ -249,8 +254,8 @@ USE WAREHOUSE INGEST_WH;
 -- The files are gzip already, so PUT sends them as they are.
 PUT 'file://<% files_dir %>/*' @WEALTH.LANDING.BATCH_STAGE/zz_test/ AUTO_COMPRESS = FALSE OVERWRITE = TRUE;
 LIST @WEALTH.LANDING.BATCH_STAGE/zz_test/;
-SELECT IFF(COUNT(*) = 8,
-  'PASS: the ingest service uploaded the 8 test files',
+SELECT IFF(COUNT(*) = 9,
+  'PASS: the ingest service uploaded the 9 test files',
   'FAIL: the stage holds ' || COUNT(*) || ' test files: ' || COALESCE(LISTAGG("name", ', '), 'none')) AS result
 FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
 
@@ -302,10 +307,13 @@ COPY INTO WEALTH.BRONZE.ZZ_TEST_CLIENTS (raw, _file_name, _file_row_number, _fil
   FROM (SELECT $1, METADATA$FILENAME, METADATA$FILE_ROW_NUMBER,
                METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM @WEALTH.LANDING.BATCH_STAGE)
-  FILES = ('zz_test/clients_good.json.gz', 'zz_test/clients_malformed.json.gz')
+  FILES = ('zz_test/clients_good.json.gz', 'zz_test/clients_malformed.json.gz', 'zz_test/clients_empty.json.gz')
   FILE_FORMAT = (FORMAT_NAME = 'WEALTH.LANDING.JSON_LINES')
   ON_ERROR = SKIP_FILE;
 SET copy_clients = LAST_QUERY_ID();
+
+-- The CRM writes a file for each entity every day, empty when nothing changed, and the flow
+-- raises an error for a file COPY reports nothing for. So the empty file must come back LOADED.
 
 SELECT IFF(passed, 'PASS: ', 'FAIL: ') || what || ': COPY reports '
        || COALESCE(copy_status || ' with ' || parsed || ' parsed and ' || loaded || ' loaded', 'nothing for this file')
@@ -317,7 +325,8 @@ FROM (
          COALESCE(r."status" = e.want_status AND r."rows_loaded" = e.want_loaded, FALSE) AS passed
   FROM (SELECT * FROM VALUES
           ('clients_good.json.gz',      'LOADED',      2, 'a JSON file loads'),
-          ('clients_malformed.json.gz', 'LOAD_FAILED', 0, 'a malformed JSON file is skipped whole')
+          ('clients_malformed.json.gz', 'LOAD_FAILED', 0, 'a malformed JSON file is skipped whole'),
+          ('clients_empty.json.gz',     'LOADED',      0, 'an empty JSON file loads, with 0 rows')
           AS v (file_name, want_status, want_loaded, what)) e
   LEFT JOIN TABLE(RESULT_SCAN($copy_clients)) r ON ENDSWITH(r."file", e.file_name)
 )
@@ -363,14 +372,14 @@ COPY INTO WEALTH.BRONZE.ZZ_TEST_CLIENTS (raw, _file_name, _file_row_number, _fil
   FROM (SELECT $1, METADATA$FILENAME, METADATA$FILE_ROW_NUMBER,
                METADATA$FILE_LAST_MODIFIED, METADATA$START_SCAN_TIME
         FROM @WEALTH.LANDING.BATCH_STAGE)
-  FILES = ('zz_test/clients_good.json.gz')
+  FILES = ('zz_test/clients_good.json.gz', 'zz_test/clients_empty.json.gz')
   FILE_FORMAT = (FORMAT_NAME = 'WEALTH.LANDING.JSON_LINES')
   ON_ERROR = SKIP_FILE;
-SELECT IFF(COUNT(*) = 1
+SELECT IFF(COUNT(*) = 2
            AND COUNT_IF("status" = 'LOAD_SKIPPED' AND "rows_loaded" = 0
-                        AND "first_error" ILIKE 'File was loaded before%') = 1,
-  'PASS: a second COPY of the loaded JSON file loads nothing and reports it as LOAD_SKIPPED',
-  'FAIL: a second COPY of the loaded JSON file reported '
+                        AND "first_error" ILIKE 'File was loaded before%') = 2,
+  'PASS: a second COPY of the 2 loaded JSON files, the empty one included, loads nothing and reports each as LOAD_SKIPPED',
+  'FAIL: a second COPY of the 2 loaded JSON files reported '
     || LISTAGG(TO_VARCHAR(OBJECT_CONSTRUCT(*)), '; ')) AS result
 FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
 
@@ -455,7 +464,7 @@ FROM (SELECT (SELECT COUNT(*) FROM WEALTH.BRONZE.ZZ_TEST_PRICES) AS prices,
              (SELECT COUNT(*) FROM WEALTH.BRONZE.ZZ_TEST_CLIENTS) AS clients);
 
 ------------------------------------------------------------------------------------------
--- After the backfill: the real price history. SKIP until step 5 loads it.
+-- After the backfill. SKIP until the flow loads the history.
 ------------------------------------------------------------------------------------------
 SELECT CASE
     WHEN (SELECT COUNT(*) FROM WEALTH.BRONZE.YAHOO_PRICES) = 0
@@ -497,16 +506,31 @@ FROM (
   GROUP BY price_date
 );
 
+-- Bronze keeps Yahoo's close as sent. A ticker off a whole cent on two or more days has a history
+-- divided by a split; one such day is a quirk, such as PLTR's half-cent close on 2026-05-21, that
+-- staging rounds to the cent (Decision 8). Same rule as check-market and dbt's whole-cent test.
 SELECT CASE
-    WHEN COUNT(*) = 0 THEN 'SKIP: every close is within 0.0001 of a whole cent (no prices loaded yet)'
-    WHEN COUNT_IF(off) = 0 THEN 'PASS: every close is a number within 0.0001 of a whole cent'
-    ELSE 'FAIL: ' || COUNT_IF(off) || ' closes are not within 0.0001 of a whole cent, such as '
-      || MIN(IFF(off, ticker || ' ' || price_date || ' ' || COALESCE(close, 'empty'), NULL))
+    WHEN COUNT(*) = 0 THEN 'SKIP: no ticker has closes off a whole cent on two or more days (no prices loaded yet)'
+    WHEN SUM(not_number) > 0
+      THEN 'FAIL: ' || SUM(not_number) || ' closes are empty or not a number, such as '
+        || MIN(IFF(not_number > 0, ticker || ' ' || first_not_number, NULL))
+    WHEN COUNT_IF(off_days >= 2) > 0
+      THEN 'FAIL: ' || COUNT_IF(off_days >= 2) || ' tickers have closes off a whole cent on two or more days, '
+        || 'as a history divided by a split would, such as '
+        || MIN(IFF(off_days >= 2, ticker || ' (' || off_days || ' days, first ' || first_off || ')', NULL))
+    ELSE 'PASS: every close is a number, and no ticker has closes off a whole cent on two or more days'
+      || IFF(COUNT_IF(off_days = 1) > 0,
+             '; off once, rounded in staging: ' || LISTAGG(IFF(off_days = 1, ticker || ' ' || first_off, NULL), ', '),
+             '')
   END AS result
 FROM (
-  SELECT ticker, price_date, close,
-         COALESCE(ABS(TRY_TO_DOUBLE(close) - ROUND(TRY_TO_DOUBLE(close), 2)) > 0.0001, TRUE) AS off
+  SELECT ticker,
+         COUNT_IF(TRY_TO_DOUBLE(close) IS NULL) AS not_number,
+         MIN(IFF(TRY_TO_DOUBLE(close) IS NULL, price_date || ' ' || COALESCE(close, 'empty'), NULL)) AS first_not_number,
+         COUNT_IF(ABS(TRY_TO_DOUBLE(close) - ROUND(TRY_TO_DOUBLE(close), 2)) > 0.0001) AS off_days,
+         MIN(IFF(ABS(TRY_TO_DOUBLE(close) - ROUND(TRY_TO_DOUBLE(close), 2)) > 0.0001, price_date || ' ' || close, NULL)) AS first_off
   FROM WEALTH.BRONZE.YAHOO_PRICES
+  GROUP BY ticker
 );
 
 -- Every ticker in the Yahoo files is a universe ticker, because the fetcher writes no others.
@@ -532,6 +556,317 @@ FROM (SELECT _file_name FROM WEALTH.BRONZE.YAHOO_PRICES
       SELECT _file_name FROM WEALTH.BRONZE.YAHOO_ACTIONS) f
 LEFT JOIN (SELECT DISTINCT file_name FROM WEALTH.BRONZE.LOAD_AUDIT WHERE status = 'LOADED') a
   ON a.file_name = f._file_name;
+
+-- PRICES_DAILY and DEMO_TODAY (dbt, step 6). dbt's own tests check PRICES_DAILY too; these
+-- repeat the checks here, with the rest of step 2's results. The block looks the objects up
+-- first, because a query that names a missing table would stop the whole test before dbt has
+-- run. The history starts on 2026-03-09 and ends on 2026-09-04 (Decision 1).
+EXECUTE IMMEDIATE $$
+DECLARE
+  built INTEGER;
+  res RESULTSET;
+BEGIN
+  SELECT COUNT(*) INTO :built
+  FROM WEALTH.INFORMATION_SCHEMA.TABLES
+  WHERE table_schema = 'SILVER' AND table_name IN ('PRICES_DAILY', 'MARKET_HOLIDAYS', 'DEMO_TODAY');
+  IF (built < 3) THEN
+    res := (SELECT * FROM VALUES
+      ('SKIP: PRICES_DAILY has <% universe_size %> closes on every trading day and none on other dates (dbt hasn''t built it yet)'),
+      ('SKIP: no close in PRICES_DAILY moves more than 40% from the day before (dbt hasn''t built it yet)'),
+      ('SKIP: every close in PRICES_DAILY is a whole cent (dbt hasn''t built it yet)'),
+      ('SKIP: DEMO_TODAY is one trading day, on or after the last history day (dbt hasn''t built it yet)')
+      AS v (result));
+    RETURN TABLE(res);
+  END IF;
+
+  res := (
+    WITH bounds AS (
+      SELECT '2026-03-09'::DATE AS first_day, MAX(business_date) AS last_day, COUNT(*) AS recorded
+      FROM WEALTH.SILVER.PRICES_DAILY
+    ),
+    spine AS (
+      SELECT DATEADD(day, ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1, b.first_day) AS day, b.last_day
+      FROM bounds AS b, TABLE(GENERATOR(ROWCOUNT => 2000))
+    ),
+    trading_days AS (
+      SELECT s.day
+      FROM spine AS s
+      LEFT JOIN WEALTH.SILVER.MARKET_HOLIDAYS AS h ON h.market_date = s.day AND h.status = 'CLOSED'
+      WHERE s.day <= s.last_day AND DAYOFWEEKISO(s.day) <= 5 AND h.market_date IS NULL
+    ),
+    closes AS (
+      SELECT business_date AS day, COUNT(*) AS closes
+      FROM WEALTH.SILVER.PRICES_DAILY
+      GROUP BY business_date
+    ),
+    day_problems AS (
+      SELECT TO_VARCHAR(COALESCE(t.day, c.day)) || ' has ' || COALESCE(c.closes, 0) || ' closes'
+             || IFF(t.day IS NULL, ' and isn''t a trading day in the window', '') AS problem
+      FROM trading_days AS t
+      FULL OUTER JOIN closes AS c ON c.day = t.day
+      WHERE t.day IS NULL OR COALESCE(c.closes, 0) <> <% universe_size %>
+    ),
+    moves AS (
+      SELECT ticker || ' on ' || TO_VARCHAR(business_date) || ': ' || previous_close || ' to ' || close AS problem
+      FROM (
+        SELECT ticker, business_date, close,
+               LAG(close) OVER (PARTITION BY ticker ORDER BY business_date) AS previous_close
+        FROM WEALTH.SILVER.PRICES_DAILY
+      )
+      WHERE previous_close IS NOT NULL AND ABS(close / previous_close - 1) > 0.40
+    ),
+    off_cent AS (
+      SELECT ticker || ' on ' || TO_VARCHAR(business_date) || ': ' || close AS problem
+      FROM WEALTH.SILVER.PRICES_DAILY
+      WHERE close <> ROUND(close, 2)
+    ),
+    today AS (
+      SELECT COUNT(*) AS n, MAX(d.demo_today) AS demo_today,
+             MAX(IFF(DAYOFWEEKISO(d.demo_today) <= 5 AND h.market_date IS NULL, 1, 0)) AS trading
+      FROM WEALTH.SILVER.DEMO_TODAY AS d
+      LEFT JOIN WEALTH.SILVER.MARKET_HOLIDAYS AS h ON h.market_date = d.demo_today AND h.status = 'CLOSED'
+    )
+    SELECT CASE
+        WHEN (SELECT recorded FROM bounds) = 0
+          THEN 'SKIP: PRICES_DAILY has <% universe_size %> closes on every trading day and none on other dates (no closes recorded yet)'
+        WHEN (SELECT COUNT(*) FROM day_problems) = 0
+          THEN 'PASS: PRICES_DAILY has <% universe_size %> closes on each of the ' || (SELECT COUNT(*) FROM trading_days)
+            || ' trading days from 2026-03-09 to ' || (SELECT TO_VARCHAR(last_day) FROM bounds) || ', and none on other dates'
+        ELSE 'FAIL: ' || (SELECT COUNT(*) FROM day_problems) || ' dates in PRICES_DAILY break the rule, such as '
+          || (SELECT MIN(problem) FROM day_problems)
+      END AS result
+    UNION ALL
+    SELECT CASE
+        WHEN (SELECT recorded FROM bounds) = 0
+          THEN 'SKIP: no close in PRICES_DAILY moves more than 40% from the day before (no closes recorded yet)'
+        WHEN (SELECT COUNT(*) FROM moves) = 0
+          THEN 'PASS: no close in PRICES_DAILY moves more than 40% from the trading day before'
+        ELSE 'FAIL: ' || (SELECT COUNT(*) FROM moves) || ' closes move more than 40% in a day, which Decision 8 treats as bad data, such as '
+          || (SELECT MIN(problem) FROM moves)
+      END
+    UNION ALL
+    SELECT CASE
+        WHEN (SELECT recorded FROM bounds) = 0
+          THEN 'SKIP: every close in PRICES_DAILY is a whole cent (no closes recorded yet)'
+        WHEN (SELECT COUNT(*) FROM off_cent) = 0
+          THEN 'PASS: every close in PRICES_DAILY is a whole cent, as staging rounds it'
+        ELSE 'FAIL: ' || (SELECT COUNT(*) FROM off_cent) || ' closes in PRICES_DAILY aren''t a whole cent, such as '
+          || (SELECT MIN(problem) FROM off_cent)
+      END
+    UNION ALL
+    SELECT CASE
+        WHEN n = 1 AND demo_today >= '2026-09-04' AND trading = 1
+             AND demo_today >= COALESCE((SELECT last_day FROM bounds), demo_today)
+          THEN 'PASS: DEMO_TODAY is ' || TO_VARCHAR(demo_today)
+            || ', a trading day on or after the last history day and PRICES_DAILY''s latest date'
+        ELSE 'FAIL: DEMO_TODAY returns ' || n || ' rows, ' || COALESCE(TO_VARCHAR(demo_today), 'no date')
+          || IFF(trading = 1, '', ', not a trading day')
+          || '. Expected one trading day on or after 2026-09-04 and on or after PRICES_DAILY''s latest date, '
+          || COALESCE((SELECT TO_VARCHAR(last_day) FROM bounds), 'none')
+      END
+    FROM today
+  );
+  RETURN TABLE(res);
+END;
+$$;
+
+-- Every file the flow delivers for a trading day has a LOADED audit row, from the first history
+-- day through the latest custodian date loaded: the three custodian files, the four CRM entities,
+-- both compliance files and both Yahoo files. Notes are left out, because they're written
+-- separately and can come later. The restated positions file, version 2 of 2026-08-21, arrives
+-- with 2026-08-24's files.
+EXECUTE IMMEDIATE $$
+DECLARE
+  built INTEGER;
+  res RESULTSET;
+BEGIN
+  SELECT COUNT(*) INTO :built
+  FROM WEALTH.INFORMATION_SCHEMA.TABLES
+  WHERE table_schema = 'SILVER' AND table_name = 'MARKET_HOLIDAYS';
+  IF (built = 0) THEN
+    res := (SELECT 'SKIP: every delivered file for each trading day has a LOADED audit row (dbt hasn''t seeded MARKET_HOLIDAYS yet)' AS result);
+    RETURN TABLE(res);
+  END IF;
+
+  res := (
+    WITH bounds AS (
+      SELECT '2026-03-09'::DATE AS first_day, MAX(business_date) AS last_day
+      FROM WEALTH.BRONZE.LOAD_AUDIT
+      WHERE source = 'custodian' AND status = 'LOADED'
+    ),
+    spine AS (
+      SELECT DATEADD(day, ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1, b.first_day) AS day, b.last_day
+      FROM bounds AS b, TABLE(GENERATOR(ROWCOUNT => 2000))
+    ),
+    trading_days AS (
+      SELECT s.day
+      FROM spine AS s
+      LEFT JOIN WEALTH.SILVER.MARKET_HOLIDAYS AS h ON h.market_date = s.day AND h.status = 'CLOSED'
+      WHERE s.day <= s.last_day AND DAYOFWEEKISO(s.day) <= 5 AND h.market_date IS NULL
+    ),
+    entities AS (
+      SELECT * FROM VALUES
+        ('custodian', 'accounts'), ('custodian', 'positions'), ('custodian', 'transactions'),
+        ('crm', 'clients'), ('crm', 'households'), ('crm', 'advisors'), ('crm', 'branches'),
+        ('compliance', 'flags'), ('compliance', 'flag_transactions'),
+        ('yahoo', 'prices'), ('yahoo', 'actions')
+        AS e (source, entity)
+    ),
+    expected AS (
+      SELECT t.day, e.source, e.entity, 1 AS file_version FROM trading_days AS t, entities AS e
+      UNION ALL
+      SELECT '2026-08-21'::DATE, 'custodian', 'positions', 2
+      FROM bounds WHERE last_day >= '2026-08-24'
+    ),
+    missing AS (
+      SELECT x.source || '/' || x.entity || ' ' || TO_VARCHAR(x.day) || ' v' || x.file_version AS problem
+      FROM expected AS x
+      LEFT JOIN (SELECT DISTINCT source, entity, business_date, file_version
+                 FROM WEALTH.BRONZE.LOAD_AUDIT WHERE status = 'LOADED') AS a
+        ON a.source = x.source AND a.entity = x.entity AND a.business_date = x.day AND a.file_version = x.file_version
+      WHERE a.source IS NULL
+    )
+    SELECT CASE
+        WHEN (SELECT last_day FROM bounds) IS NULL
+          THEN 'SKIP: every delivered file for each trading day has a LOADED audit row (no custodian files loaded yet)'
+        WHEN (SELECT COUNT(*) FROM missing) = 0
+          THEN 'PASS: each of the ' || (SELECT COUNT(*) FROM expected) || ' files delivered from 2026-03-09 to '
+            || (SELECT TO_VARCHAR(last_day) FROM bounds) || ' has a LOADED audit row'
+        ELSE 'FAIL: ' || (SELECT COUNT(*) FROM missing) || ' delivered files have no LOADED audit row, such as '
+          || (SELECT MIN(problem) FROM missing)
+      END AS result
+  );
+  RETURN TABLE(res);
+END;
+$$;
+
+-- Each entity's rows over the 126-day history, from the audit, against the spec's targets
+-- (docs/specs-data-sources.md, Source catalog), within 10%. The audit's counts are COPY's, so
+-- the row access policy on the flags tables doesn't hide any. CRM records and accounts are
+-- counted on the first day, which carries every record; later days carry only changes.
+-- Notes and call transcripts print SKIP until they're written. SKIP until the backfill reaches
+-- 2026-09-04.
+WITH history AS (
+  SELECT source, entity, business_date, rows_loaded
+  FROM WEALTH.BRONZE.LOAD_AUDIT
+  WHERE status = 'LOADED' AND file_version = 1 AND business_date BETWEEN '2026-03-09' AND '2026-09-04'
+),
+counts AS (
+  SELECT 'CRM records on the first day' AS what, 330 AS target,
+         SUM(IFF(source = 'crm' AND entity <> 'notes' AND business_date = '2026-03-09', rows_loaded, 0)) AS actual
+  FROM history
+  UNION ALL
+  SELECT 'accounts on the first day', 350,
+         SUM(IFF(source = 'custodian' AND entity = 'accounts' AND business_date = '2026-03-09', rows_loaded, 0))
+  FROM history
+  UNION ALL
+  SELECT 'position rows', 700000, SUM(IFF(source = 'custodian' AND entity = 'positions', rows_loaded, 0)) FROM history
+  UNION ALL
+  SELECT 'transactions', 18881, SUM(IFF(source = 'custodian' AND entity = 'transactions', rows_loaded, 0)) FROM history
+  UNION ALL
+  SELECT 'flags', 7, SUM(IFF(source = 'compliance' AND entity = 'flags', rows_loaded, 0)) FROM history
+  UNION ALL
+  SELECT 'notes and emails', 1100, SUM(IFF(source = 'crm' AND entity = 'notes', rows_loaded, 0)) FROM history
+  UNION ALL
+  SELECT 'call transcripts', 270, SUM(IFF(source = 'phone' AND entity = 'calls', rows_loaded, 0)) FROM history
+)
+SELECT CASE
+    WHEN NOT EXISTS (SELECT 1 FROM history WHERE source = 'custodian' AND business_date = '2026-09-04')
+      THEN 'SKIP: the history has about ' || target || ' ' || what || ' (backfill not finished)'
+    WHEN what IN ('notes and emails', 'call transcripts') AND COALESCE(actual, 0) = 0
+      THEN 'SKIP: the history has about ' || target || ' ' || what || ' (none loaded yet)'
+    WHEN ABS(COALESCE(actual, 0) / target - 1) <= 0.10
+      THEN 'PASS: the history has ' || actual || ' ' || what || ', within 10% of the spec''s ' || target
+    ELSE 'FAIL: the history has ' || COALESCE(actual, 0) || ' ' || what || ', not within 10% of the spec''s ' || target
+  END AS result
+FROM counts
+ORDER BY result;
+
+------------------------------------------------------------------------------------------
+-- Access mappings (script 09, run by run_step2.sh --mappings). SKIP until they're loaded.
+------------------------------------------------------------------------------------------
+USE ROLE SECURITYADMIN;
+USE WAREHOUSE ADMIN_WH;
+
+-- Each demo user's mapping, as the world generator writes it (spec, 8): Advisor A is ADV-007
+-- and Advisor B is ADV-005, both in BR-01, which the branch manager runs.
+WITH expected AS (
+  SELECT * FROM VALUES
+    ('DEMO_ADVISOR_A',      'advisor ADV-007'),
+    ('DEMO_ADVISOR_B',      'advisor ADV-005'),
+    ('DEMO_BRANCH_MANAGER', 'branch_manager BR-01'),
+    ('DEMO_COMPLIANCE',     'compliance'),
+    ('DEMO_AML_OFFICER',    'aml_officer')
+    AS e (snowflake_user, mapping)
+),
+actual AS (
+  SELECT snowflake_user,
+         LISTAGG(person_type || COALESCE(' ' || advisor_id, '') || COALESCE(' ' || associate_id, '')
+                 || COALESCE(' ' || branch_id, ''), ', ') AS mapping
+  FROM GOVERNANCE.ACCESS.USER_MAP
+  GROUP BY snowflake_user
+),
+problems AS (
+  SELECT COALESCE(e.snowflake_user, a.snowflake_user) || ' maps to '
+         || COALESCE(a.mapping, 'nothing') || ', expected ' || COALESCE(e.mapping, 'no row') AS problem
+  FROM expected AS e
+  FULL OUTER JOIN actual AS a ON a.snowflake_user = e.snowflake_user
+  WHERE a.mapping IS DISTINCT FROM e.mapping
+)
+SELECT CASE
+    WHEN (SELECT COUNT(*) FROM GOVERNANCE.ACCESS.USER_MAP) = 0
+      THEN 'SKIP: each demo user has its one mapping row (mappings not loaded yet)'
+    WHEN COUNT(*) = 0 THEN 'PASS: each of the 5 demo users has its one mapping row, and no other user has one'
+    ELSE 'FAIL: ' || LISTAGG(problem, '; ')
+  END AS result
+FROM problems;
+
+-- The world's counts: 5 demo users; 110 primary and 25 secondary advisor assignments; 8
+-- advisors; and 3 associates supporting 7 advisors between them.
+SELECT CASE
+    WHEN users = 0 THEN 'SKIP: the mapping tables hold 5, 135, 8 and 7 rows (mappings not loaded yet)'
+    WHEN users = 5 AND households = 135 AND branches = 8 AND associates = 7
+      THEN 'PASS: the mapping tables hold 5, 135, 8 and 7 rows'
+    ELSE 'FAIL: the mapping tables hold ' || users || ', ' || households || ', ' || branches || ' and '
+      || associates || ' rows, expected 5, 135, 8 and 7'
+  END AS result
+FROM (SELECT (SELECT COUNT(*) FROM GOVERNANCE.ACCESS.USER_MAP) AS users,
+             (SELECT COUNT(*) FROM GOVERNANCE.ACCESS.ADVISOR_HOUSEHOLD) AS households,
+             (SELECT COUNT(*) FROM GOVERNANCE.ACCESS.ADVISOR_BRANCH) AS branches,
+             (SELECT COUNT(*) FROM GOVERNANCE.ACCESS.ASSOCIATE_ADVISOR) AS associates);
+
+-- Each household has one primary advisor and at most one secondary, who isn't its primary; the
+-- Whitfield household is Advisor A's; and every advisor named anywhere has a branch.
+SELECT CASE
+    WHEN (SELECT COUNT(*) FROM GOVERNANCE.ACCESS.ADVISOR_HOUSEHOLD) = 0
+      THEN 'SKIP: each household has one primary advisor and every advisor has a branch (mappings not loaded yet)'
+    WHEN COUNT(*) = 0
+      THEN 'PASS: each of the 110 households has one primary advisor and at most one other secondary, HH-00045 is ADV-007''s, and every advisor has a branch'
+    ELSE 'FAIL: ' || COUNT(*) || ' mapping problems, such as ' || MIN(problem)
+  END AS result
+FROM (
+  SELECT household_id || ' has ' || COUNT_IF(relationship = 'primary') || ' primary and '
+         || COUNT_IF(relationship = 'secondary') || ' secondary rows for ' || COUNT(DISTINCT advisor_id) || ' advisors' AS problem
+  FROM GOVERNANCE.ACCESS.ADVISOR_HOUSEHOLD
+  GROUP BY household_id
+  HAVING COUNT_IF(relationship = 'primary') <> 1 OR COUNT_IF(relationship = 'secondary') > 1
+      OR COUNT(DISTINCT advisor_id) <> COUNT(*)
+  UNION ALL
+  SELECT 'ADVISOR_HOUSEHOLD names ' || n || ' households, expected 110'
+  FROM (SELECT COUNT(DISTINCT household_id) AS n FROM GOVERNANCE.ACCESS.ADVISOR_HOUSEHOLD)
+  WHERE n <> 110
+  UNION ALL
+  SELECT 'HH-00045''s primary advisor isn''t ADV-007'
+  FROM (SELECT 1 AS one)
+  WHERE NOT EXISTS (SELECT 1 FROM GOVERNANCE.ACCESS.ADVISOR_HOUSEHOLD
+                    WHERE household_id = 'HH-00045' AND advisor_id = 'ADV-007' AND relationship = 'primary')
+  UNION ALL
+  SELECT advisor_id || ' has no branch'
+  FROM (SELECT advisor_id FROM GOVERNANCE.ACCESS.ADVISOR_HOUSEHOLD
+        UNION SELECT advisor_id FROM GOVERNANCE.ACCESS.ASSOCIATE_ADVISOR
+        UNION SELECT advisor_id FROM GOVERNANCE.ACCESS.USER_MAP WHERE advisor_id IS NOT NULL)
+  WHERE advisor_id NOT IN (SELECT advisor_id FROM GOVERNANCE.ACCESS.ADVISOR_BRANCH)
+);
 
 ------------------------------------------------------------------------------------------
 -- Clean up

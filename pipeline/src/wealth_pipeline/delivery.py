@@ -31,11 +31,16 @@ class DeliveredFile:
 
 @dataclass(frozen=True)
 class Manifest:
-    """The files written for one source and date, with each file's row count for the load audit."""
+    """The files written for one source and date, with each file's row count for the load audit.
+
+    part names a second manifest for the same source and date, written on its own schedule:
+    the notes, which a model writes after the day's other CRM files (build plan, step 14).
+    """
 
     source: str
     business_date: date
     files: tuple[DeliveredFile, ...]
+    part: str | None = None
 
 
 def stage_path(source: str, entity: str, business_date: date, version: int, extension: str) -> str:
@@ -50,6 +55,12 @@ def csv_gz_bytes(header: Sequence[str], rows: Iterable[Sequence[str]]) -> bytes:
     writer.writerow(header)
     writer.writerows(rows)
     return gzip.compress(buffer.getvalue().encode("utf-8"), mtime=0)
+
+
+def jsonl_gz_bytes(records: Iterable[dict]) -> bytes:
+    """Gzipped JSON lines: one record per line, keys in the order given, \n endings, a fixed gzip header."""
+    text = "".join(json.dumps(record, separators=(",", ":"), ensure_ascii=False) + "\n" for record in records)
+    return gzip.compress(text.encode("utf-8"), mtime=0)
 
 
 def write_atomic(path: Path, data: bytes) -> None:
@@ -67,8 +78,9 @@ def write_atomic(path: Path, data: bytes) -> None:
         raise
 
 
-def manifest_path(out_dir: Path, source: str, business_date: date) -> Path:
-    return out_dir / "manifests" / source / f"{business_date.isoformat()}.json"
+def manifest_path(out_dir: Path, source: str, business_date: date, part: str | None = None) -> Path:
+    suffix = f"_{part}" if part else ""
+    return out_dir / "manifests" / source / f"{business_date.isoformat()}{suffix}.json"
 
 
 def write_manifest(out_dir: Path, manifest: Manifest) -> Path:
@@ -86,14 +98,16 @@ def write_manifest(out_dir: Path, manifest: Manifest) -> Path:
             for file in manifest.files
         ],
     }
-    path = manifest_path(out_dir, manifest.source, manifest.business_date)
+    if manifest.part:
+        body["part"] = manifest.part
+    path = manifest_path(out_dir, manifest.source, manifest.business_date, manifest.part)
     write_atomic(path, (json.dumps(body, indent=2) + "\n").encode("utf-8"))
     return path
 
 
-def read_manifest(out_dir: Path, source: str, business_date: date) -> Manifest | None:
+def read_manifest(out_dir: Path, source: str, business_date: date, part: str | None = None) -> Manifest | None:
     """The date's manifest, or None if it hasn't been written."""
-    path = manifest_path(out_dir, source, business_date)
+    path = manifest_path(out_dir, source, business_date, part)
     if not path.exists():
         return None
     body = json.loads(path.read_text(encoding="utf-8"))
@@ -107,12 +121,12 @@ def read_manifest(out_dir: Path, source: str, business_date: date) -> Manifest |
         )
         for file in body["files"]
     )
-    return Manifest(body["source"], date.fromisoformat(body["business_date"]), files)
+    return Manifest(body["source"], date.fromisoformat(body["business_date"]), files, body.get("part"))
 
 
-def is_written(out_dir: Path, source: str, business_date: date) -> bool:
+def is_written(out_dir: Path, source: str, business_date: date, part: str | None = None) -> bool:
     """True if the date's manifest and every file it lists are in out_dir."""
-    manifest = read_manifest(out_dir, source, business_date)
+    manifest = read_manifest(out_dir, source, business_date, part)
     if manifest is None:
         return False
     return all((out_dir / file.stage_path).is_file() for file in manifest.files)

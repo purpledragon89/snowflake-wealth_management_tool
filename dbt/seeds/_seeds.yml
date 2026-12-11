@@ -1,0 +1,77 @@
+version: 2
+
+# Reference data, written and reviewed in the repo, loaded into SILVER by dbt seed. The fetcher
+# reads universe and market_holidays, and the generator reads fee_schedule and label_maps, from
+# these same files, so there's one copy of each (design plan, Part D).
+seeds:
+  - name: universe
+    description: The S&P 100 on 2026-09-09, one class per company, plus the four ETFs (design plan, Part F, 1).
+    config:
+      column_types:
+        ticker: varchar
+        cik: varchar
+        as_of: date
+    columns:
+      - name: ticker
+        data_tests: [unique, not_null]
+      - name: security_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [EQUITY, ETF]
+      - name: asset_class
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [US_EQUITY, INTL_EQUITY, BOND]
+
+  - name: market_holidays
+    description: Every NYSE full-day closure and early close, 2026 to 2028 (design plan, Decision 9).
+    config:
+      column_types:
+        market_date: date
+        close_time_et: varchar
+    columns:
+      - name: market_date
+        data_tests: [unique, not_null]
+      - name: status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [CLOSED, EARLY_CLOSE]
+
+  - name: ticker_aliases
+    description: Old tickers a source might still send, mapped to the universe's, with the dates each mapping applies.
+    config:
+      column_types:
+        valid_from: date
+        valid_to: date
+    columns:
+      - name: old_ticker
+        data_tests: [not_null]
+      - name: new_ticker
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('universe')
+                field: ticker
+
+  - name: fee_schedule
+    description: >-
+      The firm's one tiered AUM fee schedule. Each household pays each tier's annual rate on the part
+      of its assets inside that tier, billed quarterly in advance. aum_to is empty for the top tier.
+    config:
+      column_types:
+        tier: varchar
+        aum_from: number(18, 2)
+        aum_to: number(18, 2)
+        annual_fee_rate: number(8, 6)
+    columns:
+      - name: tier
+        data_tests: [unique, not_null]
+
+  - name: label_maps
+    description: Each label variant a source sends, mapped to its standard code. Staging inlines it as a CASE.
+    columns:
+      - name: code
+        data_tests: [not_null]

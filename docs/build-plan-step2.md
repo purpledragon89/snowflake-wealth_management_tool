@@ -28,19 +28,20 @@ This is the order in which step 2 gets built: the market data import, the landin
 |---|---|---|---|
 | 1 | Python project and trading calendar (done) | This machine | Nothing |
 | 2 | Market data fetcher (done) | This machine, with yfinance stubbed | Nothing |
-| 3 | Probes and the company universe | Account, Yahoo, the web | The Marketplace probe and a small Yahoo probe (both done 2026-12-09), then looking up the S&P 100 list |
-| 4 | Bronze tables and the loading test | Account | Running `run_step2.sh` |
-| 5 | Loading files, and the price history | Account, Yahoo | The six-month download (about 103 requests) and the first real load |
-| 6 | dbt project and `PRICES_DAILY` | Account | `dbt seed` and `dbt build` |
-| 7 | The world: firm, clients and accounts | This machine | Nothing |
-| 8 | The ledger replay | This machine, then one read-only query | The read-only query |
-| 9 | Custodian files and planted problems | This machine | Nothing |
-| 10 | CRM changes, suspicious activity and flags | This machine | Nothing |
-| 11 | Prefect flows and the backfill | Account, Yahoo | Three test dates, then the backfill |
-| 12 | Access mappings | Account, as SECURITYADMIN | Loading the mappings |
-| 13 | Investment policy statements | Account | Uploading the PDFs |
-| 14 | Notes and emails | Account, with AI | Each point where credits are spent |
-| 15 | README and spec updates | This machine | Nothing |
+| 3 | Probes and the company universe (done) | Account, Yahoo, the web | The Marketplace probe and a small Yahoo probe (both done 2026-12-09), then looking up the S&P 100 list |
+| 4 | Bronze tables and the loading test (done) | Account | Running `run_step2.sh` |
+| 5 | Loading files, and the price history (built; runs pending) | Account, Yahoo | The six-month download (about 101 requests) and the first real load |
+| 6 | dbt project and `PRICES_DAILY` (built; runs pending) | Account | `dbt seed` and `dbt build` |
+| 7 | The world: firm, clients and accounts (done) | This machine | Nothing |
+| 8 | The ledger replay (built; runs pending) | This machine, then one read-only query | The read-only query |
+| 9 | Custodian files and planted problems (done) | This machine | Nothing |
+| 10 | CRM changes, suspicious activity and flags (done) | This machine | Nothing |
+| 11 | Prefect flows and the backfill (built; runs pending) | Account, Yahoo | Three test dates, then the backfill |
+| 12 | Access mappings (built; runs pending) | Account, as SECURITYADMIN | Loading the mappings |
+| 13 | Investment policy statements (built; runs pending) | Account | Uploading the PDFs |
+| 14 | Notes, emails and call transcripts (built; runs pending) | Account, with AI | Each point where credits are spent |
+| 15 | README and spec updates (drafted; for your review) | This machine | Nothing |
+| 16 | Replacing 14 companies in the universe (done) | Account | The read-only `probe_universe.sql` |
 
 ### 1. Python project and trading calendar
 
@@ -85,7 +86,7 @@ This is the order in which step 2 gets built: the market data import, the landin
 
 1. **The Marketplace gate.** Done.
    - **Built:** `snowflake/platform/08_marketplace.sql`, which grants the shared database to the transform service. It's written but not run; `run_step2.sh` runs it in step 4. And `snowflake/tests/probe_marketplace.sql`, the read-only probe.
-   - **Found:** prices and filings both end at 2026-09-09, 91 days behind. You then decided the demo runs on the listing's date, with prices still from yfinance (design plan, Decision 1), and the history window moved back 13 weeks. The filing text comes split by item, usable as it is for 85 of the 99 companies; the other 14 are a decision for the filings step (design plan, Part A, Results).
+   - **Found:** prices and filings both end at 2026-09-09, 91 days behind. You then decided the demo runs on the listing's date, with prices still from yfinance (design plan, Decision 1), and the history window moved back 13 weeks. The filing text comes split by item, usable as it is for 85 of the 99 companies; the other 14 are replaced (step 16).
 2. **The small yfinance probe.** Done.
    - **Ran:** one download of four tickers over three weeks, and one with a made-up ticker, about six requests. Nothing was saved in the repo.
    - **Changed the fetcher:**
@@ -126,20 +127,27 @@ This is the order in which step 2 gets built: the market data import, the landin
 
 ### 5. Loading files, and the price history
 
+**Built 2026-12-10; the runs are pending.** `snowflake_io.py` (30 tests), `market_load.py`, and `check_market.py` (4 tests), with the commands `wealth fetch-market`, `wealth check-market` and `wealth load-market`. Nothing has called Yahoo or the account yet.
+
+- **Changed:** step 4's test now also loads an empty gzip JSON file. Every CRM entity gets a file every day, empty when nothing changed, and the loader raises an error for any file COPY reports nothing for. If Snowflake reports an empty file as anything but `LOADED` with 0 rows, the CRM writer has to change before the backfill.
+
 - **Builds:**
   - `snowflake_io.py`: key-pair connections for the ingest and transform services, `PUT` without overwrite, `COPY` with an explicit file list, reading `COPY`'s results, and writing `LOAD_AUDIT`.
   - A command that fetches and loads the market data for a date range. Prefect wraps it in step 11.
 - **Tests:** pytest checks that `COPY` results become `LOADED`, `REJECTED` or `TRUNCATED` correctly.
 - **Then, with your OK,** the first real data, in three parts:
-  1. **The six-month download**, about 103 requests: the fetcher writes the 126 dates, 2026-03-09 to 2026-09-04, to `pipeline/out/`. If a ticker comes back empty on some day, the fetch stops there and the rerun picks up from that day.
-  2. **A check script reads those files before anything is uploaded:** the ETFs and `BRK-B` have closes, no universe ticker split, the dividends of three payers match what the companies announced, and every close is within 0.0001 of a whole cent. A ticker that split, or never has a close, is dropped from `universe.csv`, and the local files are deleted and fetched again, which is safe because nothing is on the stage yet.
+  1. **The six-month download**, about 101 requests: the fetcher writes the 126 dates, 2026-03-09 to 2026-09-04, to `pipeline/out/`. If a ticker comes back empty on some day, the fetch stops there and the rerun picks up from that day.
+  2. **A check script reads those files before anything is uploaded:** the ETFs and `BRK-B` have closes, no universe ticker split, the dividends of three payers match what the companies announced, and no ticker has closes off a whole cent on two or more days. A ticker that split, or never has a close, is dropped from `universe.csv`, and the local files are deleted and fetched again, which is safe because nothing is on the stage yet.
+     - **First run, 2026-12-10:** splits for BKNG (25-for-1), FDX and SPGI (spin-offs that Yahoo records as fractional splits), and SNDK's closes off a whole cent on most days, from an 8-for-1 split after the window. BKNG and FDX are dropped with no replacement; SPGI and SNDK are replaced by MPC and SYK (step 16). PLTR's one half-cent close is noted, not failed. Fetched and checked again the same day: every check passes.
   3. **The load:** 252 files uploaded as the ingest service, then `COPY` and audit.
 - **Done when:**
   - Every file has a `LOADED` audit row.
-  - `YAHOO_PRICES` has 103 rows for each of the 126 dates.
+  - `YAHOO_PRICES` has 101 rows for each of the 126 dates.
   - A rerun loads nothing.
 
 ### 6. dbt project and `PRICES_DAILY`
+
+**Built 2026-12-10; `dbt seed` and `dbt build` are pending.** Also built: the `fee_schedule`, `label_maps` and `ticker_aliases` seeds; the Marketplace staging views; `SILVER.DEMO_TODAY`, the one definition of the demo's today (Decision 1); and `dbt_runner.py`, which runs dbt as the transform service. `PRICES_DAILY` is insert-only: full refresh is off, and it records a date only when all 103 closes are there. `test_step2.sql` repeats its checks and checks `DEMO_TODAY`, and they print `SKIP` until dbt has built them.
 
 - **Builds:**
   - `dbt_project.yml`, and a profile using the transform service's key.
@@ -148,14 +156,18 @@ This is the order in which step 2 gets built: the market data import, the landin
   - `models/staging/yahoo/`: the sources file, `stg_yahoo__prices` and `stg_yahoo__actions`.
   - `models/silver/prices_daily.sql`.
 - **Tests:**
-  - 103 closes on every trading day, and none on any other date.
+  - 101 closes on every trading day, and none on any other date.
   - No close moves more than 40% in a day.
-  - Every close is within 0.0001 of a whole cent.
+  - No ticker has closes off a whole cent on two or more days, which is how a history divided by a later split shows. One such day, such as PLTR's half-cent close on 2026-05-21, is rounded to the cent in staging (decided 2026-12-10).
   - Each file's dates match its name.
   - No universe ticker splits.
-- **Done when** `dbt build` passes and `PRICES_DAILY` holds 126 × 103 closes.
+- **Done when** `dbt build` passes and `PRICES_DAILY` holds 126 × 101 closes.
 
 ### 7. The world: firm, clients and accounts
+
+**Done 2026-12-10.** 18 tests pass. The world has 110 households, 197 clients and 371 accounts: 366 open on the first day, 5 open later and 3 close. What changed from the plan:
+
+- **Concentration is measured per household,** as the README's "above their household's concentration limit" says. So a concentrated stock is sized at 16–26% of the household's assets. For the Whitfield household that made the Roth IRA 40% Apple, and the household $1.2 million, in tier 2.
 
 - **Builds:**
   - `rng.py`: seeds from a hash.
@@ -171,6 +183,13 @@ This is the order in which step 2 gets built: the market data import, the landin
 
 ### 8. The ledger replay
 
+**Built 2026-12-10; the read-only replay check is pending.** 18 tests pass. A replay of the 126 days on made-up prices takes about a second. What changed from the plan:
+
+- **The smallest trade is $500, or 0.1% of the account,** not $1,000 or 0.5%. With the higher floors there were about 2,900 buys and sells, well short of the spec's 5,000; now there are about 4,700.
+- **A new account invests on the day it opens.** Before, its first deposit sat in cash.
+- **Cash earns 1% a year,** accrued daily and paid at month end.
+- **Transactions run above the spec's first estimate of 17,000.** On made-up prices, with five dividends, the replay writes about 10,500. Counting each holding's real dividends, about 11,000 in the window because every account holds the four ETFs and AGG pays monthly, the estimate is about 20,000. You chose to take the real number: `wealth replay-check` on the loaded closes gave 18,881 (2026-12-10: BUY 3,142, DEPOSIT 1,033, DIVIDEND 10,627, FEE 736, INTEREST 2,208, SELL 553, WITHDRAWAL 582), and the spec and `test_step2.sql` now use it.
+
 - **Builds:** `sim/ledger.py`, which replays every business date from the starting holdings:
   - Deposits, rebalancing, withdrawals and quarterly fees.
   - Interest on cash.
@@ -185,6 +204,8 @@ This is the order in which step 2 gets built: the market data import, the landin
 
 ### 9. Custodian files and planted problems
 
+**Done 2026-12-10.** `test_generate.py` has 20 tests for steps 9 and 10. The restated positions file is version 2 of 2026-08-21 and arrives with 2026-08-24's files. Money is written as text from 2026-06-02.
+
 - **Builds:**
   - `planted.py`, with every planted problem from the spec.
   - `writers/custodian.py`, for accounts, positions and transactions.
@@ -197,6 +218,8 @@ This is the order in which step 2 gets built: the market data import, the landin
 
 ### 10. CRM changes, suspicious activity and flags
 
+**Done 2026-12-10.** Four structuring patterns and three rapid-movement patterns make 7 flags, and two large wires are decoys. Every flag stays `OPEN`. Each CRM entity gets a file every day, empty when nothing changed (see step 5).
+
 - **Builds:** `sim/crm_changes.py`, `sim/patterns.py` (the patterns and their decoys), and `writers/crm.py` and `writers/flags.py`.
 - **Tests:**
   - Each pattern meets its definition, and no decoy does.
@@ -204,6 +227,14 @@ This is the order in which step 2 gets built: the market data import, the landin
   - A flags file exists every business day, even when it's empty.
 
 ### 11. Prefect flows and the backfill
+
+**Built 2026-12-10; the runs are pending.** `batch.py`, `flows/daily.py`, `flows/documents.py` and `serve.py`, with 12 tests. What changed from the plan:
+
+- **Notes have their own manifest,** written apart from the day's other files, so the backfill can run before any note exists and `catch_up` judges a date complete without them.
+- **`first_run` records every history close in one dbt build,** and each later date's `record_closes` skips dbt when its date is already recorded.
+- **The batch lock is strict:** a flow fails if the `wealth-batch` limit doesn't exist. `serve.py` creates it.
+- **Commands that write to Snowflake take the lock too** (decided 2026-12-10): `load-market`, `run-dates`, `notes` and `calls`, through `batch_lock.py`. Without it, a command and a served flow could each load the same file and write two LOADED audit rows, or append a date's closes twice. So they need the Prefect server running, and they stop with exit code 3, saying why, if it isn't or if a flow holds the slot for more than ten seconds.
+- **The first run takes the bulk download, then rolls forward one day at a time** (confirmed 2026-12-10). `first_run` fetches and loads the whole history; from then on `catch_up` runs each date after the last complete one, oldest first. If the listing jumps ahead by more than a day, `catch_up` still runs the missed dates in order.
 
 - **Builds:**
   - The `daily_batch`, `catch_up` and `first_run` flows.
@@ -218,22 +249,56 @@ This is the order in which step 2 gets built: the market data import, the landin
 
 ### 12. Access mappings
 
+**Built 2026-12-10; the load is pending.** `09_mappings.sql` replaces the four tables in one transaction, and only after checking that all four files are on the stage with rows, so a missing file can't empty a table. `run_step2.sh --mappings` uploads `pipeline/out/mappings/` as SECURITYADMIN, runs it, then runs the test. The counts are 5, 135, 8 and 7 rows.
+
 - **Builds:** `snowflake/platform/09_mappings.sql`, and a mappings mode in `run_step2.sh` that uploads the files and loads them as SECURITYADMIN.
 - **Tests:** every demo user has a mapping row, and each table's count matches the spec.
 
 ### 13. Investment policy statements
+
+**Built 2026-12-10; the upload is pending.** 6 tests pass. 27 PDFs: 25 households, and newer statements for two of them, with a different position limit. A rerun gives byte-identical files. The Whitfield statement writes its limits in four forms (50%, 0.15, thirty percent and 5%), for step 3's extraction to handle. `wealth ips --upload` and the `ips_documents` flow put them on `LANDING.DOCS_STAGE/ips/`.
 
 - **Builds:** `writers/ips_pdf.py`: 25 PDFs with fixed metadata, so a rerun gives the same files. Two households get a newer version.
 - **With your OK,** uploads them to `LANDING.DOCS_STAGE`.
 
 ### 14. Notes and emails
 
+**Built 2026-12-10; every AI run is pending.** 10 tests pass, with the model call stubbed. Each note's prompt asks for a `{{PII}}` placeholder where the planted value goes, and the writer puts the value in afterwards, so the model never sees it (Decision 6). `AI_COMPLETE` returns JSON matching a schema, on `AI_WH`. Commands: `wealth notes --max-notes 20`, then the rest.
+
+- **Model:** you chose `claude-sonnet-4-5` on 2026-12-10, without the sample comparison. It's documented for the AWS US cross-region group. About 1,085 notes over the history, with prompts of about 540 characters, come to roughly 3 to 4 credits. `wealth notes-sample` stays, for comparing models later.
 - **Builds:** `writers/notes.py`. It calls `AI_COMPLETE` as the transform service and inserts the planted PII after the model writes each note (Decision 6).
 - **With your OK at each point:**
-  1. Three sample notes per candidate model, to choose one.
-  2. The first 20 notes, to estimate the cost.
-  3. The rest.
+  1. The first 20 notes, to check the cost against the estimate.
+  2. The rest.
+
+### 14b. Call transcripts
+
+**Built 2026-12-10, at your request; every AI run is pending.** A new source, 14 in the spec: recorded client calls from a stand-in call recording system, one JSON record per call, linked to the client and the household's primary advisor. It gives the assistant the client's own words beside the advisor's notes, searchable and queryable by client, advisor and date. 9 tests pass, with the model call stubbed.
+
+- **Builds:** `writers/calls.py`, which shares the notes' model call and `{{PII}}` approach; `snowflake/bronze/phone.sql`, the `PHONE_CALLS` table with its PII tag; a `write_calls` task in the daily flow; and `wealth calls`. `run-dates --notes` writes both.
+- **Volume:** about 270 calls over the history, about 2 a business day, then about 1 a day. About three in ten open with an identity check that carries planted PII. The first call on 2026-09-02 is Dana Whitfield's, with her advisor, for the samples and the demo.
+- **Cost:** transcripts run longer than notes, about 900 tokens each, so roughly 2 to 3 credits for the history on `claude-sonnet-4-5`. `wealth calls --max-calls 5` checks it first.
+- **With your OK:** the first 5 calls, then the rest.
 
 ### 15. README and spec updates
 
+**Drafted 2026-12-10, for your review.** The spec's dates moved to the demo's calendar, by hand, to the dates the generators use. Its sources now list Yahoo Finance for prices and dividends, the probe's filing columns, the actions file, the holiday seed, the restated file's arrival and the `{{PII}}` approach. The README has every change in the design plan's list except two: the streaming producer's default business date, and the Why Snowflake claim that research data needs no ingestion. Both are open questions. The design plan's Part F samples still use December dates and illustrative values. You decided on 2026-12-10 that they, and the spec's samples, use real values and prices wherever they can: they get refreshed from the backfill's real files once it has run.
+
+**Updated 2026-12-10, with your answers.** The streaming producer defaults to the first trading day after the demo's today. The Why Snowflake row says the no-ingestion claim covers the filings, and why prices come through a pipeline. Concentration is measured per household, and a breach is an alert in `ALERTS`. The Whitfield statement is dated 2026-03-02, the day of Dana's risk assessment. COPY's first error loses its quoted text before it reaches the audit. Call transcripts are a new source (step 14b). The 14-company replacement (step 16) has a Caveats entry, whose list of new companies is filled in from the probe.
+
 The list in the design plan's "Docs to update" section, plus step 2 in the README's Getting started.
+
+### 16. Replacing 14 companies in the universe
+
+**Done 2026-12-10.** You ran the probe: the rule fails exactly the 14, and the picks are DELL, PANW, SNDK, ANET, STX, ADI, WDC, GLW, TJX, VRTX, PLD, SPGI, PH and FTNT (design plan, Part A, Results). After the price download, SPGI and SNDK were dropped for a split, and the next two that pass, MPC and SYK, took their places (Decision 8). `universe.csv` is swapped and 266 tests pass. You decided to replace the 14 S&P 100 members whose filing text the assistant can't use with "the next 14 on the top 100 that have the docs", and to explain why in the Caveats.
+
+- **The rule:** S&P 500 members on 2026-09-09 not already in the universe, one class per company, ranked by market value on 2026-09-09. Walking down, a company is picked if its last two 10-Ks each have Item 1A and Item 7 longer than 5,000 characters, neither over 1,000,000 (a split that swallowed the filing), the listing has a close for it on or before 2026-03-09 and on 2026-09-09, no daily move over 40% in the window, and `COMPANY_INDEX` gives the same CIK on a US exchange. The first 14 picked replace the 14.
+- **The list:** Wikipedia's S&P 500 article at revision 1373104626, saved 2026-09-04, the newest at or before 2026-09-09. Its CIKs match `universe.csv` for all 99 companies then in it. The Wayback Machine's copies of index-weight pages weren't reachable, so market value comes from the listing itself: shares outstanding on the cover of the latest report filed by 2026-09-09, times that day's close.
+- **Builds:** `snowflake/tests/probe_universe.sql`, read-only, as ACCOUNTADMIN, run with `--enable-templating STANDARD` so the `&` in company names is kept. It first checks that its filings rule fails exactly the 14, then lists the columns of `SEC_REPORT_ATTRIBUTES` and `SEC_REPORT_INDEX`, which the market value query assumes, then each candidate's checks, then the ranking with the 14 picks.
+- **Already done, since BNY leaves either way:** the `BK` ticker variant, the `BK`-to-`BNY` alias and the rename date are gone.
+- **After the probe, with the picks:**
+  1. Swap the 14 rows in `universe.csv`, with the source "S&P 500 on 2026-09-09: Wikipedia revision 1373104626, ranked by market value from the Marketplace listing". Done.
+  2. `portfolios.RESTRICTIONS`: `no_fossil_fuels` named XOM, CVX and COP, all leaving, so it's removed (done 2026-12-10). MPC, a refiner, came in later; a restriction on one company isn't worth keeping. `no_tobacco` and `no_defense` remain.
+  3. `test_universe.py`'s membership checks, the README's Caveats list, and the design plan's Part A. Done.
+  4. `wealth check-market` over the downloaded history, for splits among the picks, before the backfill. A split stops the flow (Decision 8). First run 2026-12-10: SPGI and SNDK failed and were swapped for MPC and SYK, and BKNG and FDX, original members, were dropped (step 5). The new download passes (2026-12-10).
+- **Done when** the universe has 97 companies whose filings all pass the rule and whose prices pass `check-market`, and the tests pass.

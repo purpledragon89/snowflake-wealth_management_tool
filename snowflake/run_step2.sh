@@ -4,19 +4,26 @@
 #
 # Usage: snowflake/run_step2.sh
 #        snowflake/run_step2.sh --test-only
+#        snowflake/run_step2.sh --mappings
 #   --test-only  skips the scripts and runs only the test, for when only the test changed.
+#   --mappings   loads the access mappings instead of running the scripts, then runs the test.
+#                Run `uv run wealth world` in pipeline/ first: it writes the four CSVs to
+#                pipeline/out/mappings/. As SECURITYADMIN, this uploads them to
+#                GOVERNANCE.ACCESS.MAPPINGS_STAGE and runs platform/09_mappings.sql, which
+#                replaces the four mapping tables. Rerun it whenever the world changes.
 #
 # Uses the Snowflake CLI connection named in $SNOWFLAKE_CONN, or wealth_admin, and the
 # Marketplace database named in $MARKETPLACE_DB, or SNOWFLAKE_CURATED_DATA_FREE.
-# Step 1 must have run first. Later steps of step 2 add their scripts here: the mappings come
-# with step 12.
+# Step 1 must have run first.
 set -euo pipefail
 
-test_only=false
+mode=all
 if [[ $# -eq 1 && "$1" == "--test-only" ]]; then
-  test_only=true
+  mode=test
+elif [[ $# -eq 1 && "$1" == "--mappings" ]]; then
+  mode=mappings
 elif [[ $# -ne 0 ]]; then
-  echo "Usage: $0 [--test-only]" >&2
+  echo "Usage: $0 [--test-only | --mappings]" >&2
   exit 1
 fi
 conn="${SNOWFLAKE_CONN:-wealth_admin}"
@@ -68,13 +75,30 @@ show_warnings() {
   fi
 }
 
-if [[ "$test_only" == false ]]; then
+if [[ "$mode" == all ]]; then
   run "$base_dir/platform/08_marketplace.sql" -D "marketplace_db=$marketplace_db"
   run "$base_dir/bronze/custodian.sql"
   run "$base_dir/bronze/crm.sql"
+  run "$base_dir/bronze/phone.sql"
   run "$base_dir/bronze/compliance.sql"
   run "$base_dir/bronze/yahoo.sql"
   run "$base_dir/bronze/load_audit.sql"
+fi
+
+if [[ "$mode" == mappings ]]; then
+  mappings_dir="$repo_dir/pipeline/out/mappings"
+  for name in user_map advisor_household advisor_branch associate_advisor; do
+    if [[ ! -s "$mappings_dir/$name.csv" ]]; then
+      echo "Missing $mappings_dir/$name.csv. Run 'uv run wealth world' in pipeline/ first." >&2
+      exit 1
+    fi
+  done
+  echo
+  echo "== upload pipeline/out/mappings/ to GOVERNANCE.ACCESS.MAPPINGS_STAGE"
+  # The glob is quoted so the CLI expands it, as its help asks. The files go up as plain CSV.
+  snow stage copy "$mappings_dir/*.csv" @GOVERNANCE.ACCESS.MAPPINGS_STAGE \
+    --overwrite --no-auto-compress -c "$conn" --role SECURITYADMIN | tee -a "$setup_log"
+  run "$base_dir/platform/09_mappings.sql"
 fi
 
 echo
@@ -103,4 +127,4 @@ if [[ "$failed" -gt 0 ]]; then
   results FAIL "$test_log" >&2
   exit 1
 fi
-echo "Step 2 test: all $passed checks passed, $skipped skipped until the price history is loaded."
+echo "Step 2 test: all $passed checks passed, $skipped skipped until the history or the mappings are loaded."

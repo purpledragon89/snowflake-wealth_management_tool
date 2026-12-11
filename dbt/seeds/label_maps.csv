@@ -1,0 +1,21 @@
+field,label,code
+risk_profile,AGGRESSIVE,AGGRESSIVE
+risk_profile,Aggressive,AGGRESSIVE
+risk_profile,aggressive,AGGRESSIVE
+risk_profile,AGGR,AGGRESSIVE
+risk_profile,CONSERVATIVE,CONSERVATIVE
+risk_profile,Conservative,CONSERVATIVE
+risk_profile,conservative,CONSERVATIVE
+risk_profile,CONS,CONSERVATIVE
+risk_profile,GROWTH,GROWTH
+risk_profile,Growth,GROWTH
+risk_profile,growth,GROWTH
+risk_profile,GRW,GROWTH
+risk_profile,MODERATE,MODERATE
+risk_profile,Moderate,MODERATE
+risk_profile,moderate,MODERATE
+risk_profile,MOD,MODERATE
+risk_profile,MODERATE_GROWTH,MODERATE_GROWTH
+risk_profile,Moderate Growth,MODERATE_GROWTH
+risk_profile,moderate-growth,MODERATE_GROWTH
+risk_profile,MOD_GROWTH,MODERATE_GROWTH

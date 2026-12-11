@@ -17,8 +17,8 @@ def universe():
 # The seed as built on 2026-12-09 (build plan, step 3)
 
 
-def test_the_universe_is_99_companies_and_4_etfs(universe):
-    assert Counter(security.security_type for security in universe) == {"EQUITY": 99, "ETF": 4}
+def test_the_universe_is_97_companies_and_4_etfs(universe):
+    assert Counter(security.security_type for security in universe) == {"EQUITY": 97, "ETF": 4}
 
 
 def test_the_etfs_cover_each_asset_class(universe):
@@ -39,11 +39,33 @@ def test_share_classes_are_held_once_and_written_with_a_hyphen(universe):
 
 def test_the_index_changes_up_to_2026_09_09_are_applied_and_later_ones_arent(universe):
     tickers = {security.ticker for security in universe}
-    assert {"UBER", "MU", "LRCX", "AMAT", "GEV", "BNY"} <= tickers  # added or renamed by 2026-09-09
+    assert {"UBER", "MU", "LRCX", "AMAT", "GEV"} <= tickers  # added by 2026-09-09
     assert not {"CHTR", "PYPL", "AIG", "MET", "TGT", "BK", "HON"} & tickers  # removed or renamed by then
     assert {"NKE", "SPG", "CL"} <= tickers  # removed on 2026-09-21, after the demo's first day
-    assert not {"DELL", "PANW", "ANET", "SNDK"} & tickers  # added on 2026-09-21
     assert "HONA" not in tickers  # a member, but its first close is 2026-06-15, inside the history
+
+
+# The 14 S&P 100 members whose filing text lacks Item 1A or Item 7 as its own item, and the 14
+# largest S&P 500 companies on 2026-09-09 whose filings have both and whose prices pass
+# check-market (build plan, step 16). S&P Global and Sandisk were picked first: Yahoo records
+# S&P Global's spin-off as a split, and Sandisk's split after the window divides its history.
+REPLACED = {"JPM", "USB", "WFC", "BNY", "IBM", "CVX", "DE", "GE", "INTC", "MCD", "C", "MS", "COP", "XOM"}
+REPLACEMENTS = {"DELL", "PANW", "ANET", "STX", "ADI", "WDC", "GLW", "TJX", "VRTX", "PLD", "PH", "FTNT", "MPC", "SYK"}
+# Left out because Yahoo's prices for them are split-adjusted inside the window (Decision 8):
+# Booking and FedEx, S&P 100 members dropped with no replacement, and the first two picks.
+DROPPED_FOR_A_SPLIT = {"BKNG", "FDX", "SPGI", "SNDK"}
+
+
+def test_fourteen_members_are_replaced_by_the_next_largest_with_filing_text(universe):
+    by_ticker = {security.ticker: security for security in universe}
+    assert not REPLACED & set(by_ticker)
+    assert REPLACEMENTS <= set(by_ticker)
+    from_sp500 = {s.ticker for s in universe if s.source.startswith("S&P 500 on 2026-09-09")}
+    assert from_sp500 == REPLACEMENTS
+
+
+def test_companies_with_split_adjusted_prices_are_left_out(universe):
+    assert not DROPPED_FOR_A_SPLIT & {security.ticker for security in universe}
 
 
 # The checks

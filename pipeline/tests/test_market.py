@@ -33,18 +33,20 @@ MORNING_AFTER = datetime(2026, 12, 8, 14, 0, tzinfo=UTC)  # 07:00 Mountain
 YAHOO_FIELDS = ["Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends", "Stock Splits"]
 
 
-def yahoo_table(days, tickers, *, dividends=(), splits=(), missing=(), fields=YAHOO_FIELDS):
+def yahoo_table(days, tickers, *, dividends=(), splits=(), missing=(), closes=(), fields=YAHOO_FIELDS):
     """A table shaped like yf.download(..., group_by="ticker", actions=True, auto_adjust=False).
 
-    dividends and splits are (ticker, date, value) triples. missing is (ticker, date) pairs
-    whose row is all NaN, as yfinance leaves a day it has no bar for.
+    dividends, splits and closes are (ticker, date, value) triples; a close given replaces the
+    made-up one. missing is (ticker, date) pairs whose row is all NaN, as yfinance leaves a day
+    it has no bar for.
     """
     dividends = {(ticker, day): value for ticker, day, value in dividends}
     splits = {(ticker, day): value for ticker, day, value in splits}
+    closes = {(ticker, day): value for ticker, day, value in closes}
     data = {}
     for t, ticker in enumerate(tickers):
         for d, day in enumerate(days):
-            close = 100.17999267578125 + 10 * t + 0.25 * d
+            close = closes.get((ticker, day), 100.17999267578125 + 10 * t + 0.25 * d)
             row = {
                 "Open": close - 1.0,
                 "High": close + 1.5,
