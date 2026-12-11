@@ -1,0 +1,76 @@
+version: 2
+
+# Silver's cleaning rules (README, Silver: Cleaning rules). Each is deterministic, so the same
+# input always gives the same output, and each gives NULL for text that matches no known format,
+# which a not_null test turns into a failed build. tests/cleaning/ checks every planted format.
+macros:
+  - name: clean_date
+    description: A CRM date written as 2026-09-08, 09/08/2026 or Sep 8, 2026, as a DATE.
+    arguments:
+      - name: column
+        type: string
+  - name: utc_to_mountain
+    description: A UTC timestamp written as 2026-03-09T06:00:00Z, as a Mountain Time TIMESTAMP_TZ.
+    arguments:
+      - name: column
+        type: string
+  - name: eastern_to_mountain
+    description: A trade date and a US Eastern time in two columns, as one Mountain Time TIMESTAMP_TZ.
+    arguments:
+      - name: date_column
+        type: string
+      - name: time_column
+        type: string
+  - name: clean_money
+    description: Money written as 34677.00, $34,677.00 or -$1,234.50, as NUMBER(18, 2).
+    arguments:
+      - name: column
+        type: string
+  - name: signed_amount
+    description: A transaction amount with the sign its type requires, negative for buys, withdrawals and fees.
+    arguments:
+      - name: type_column
+        type: string
+      - name: amount_column
+        type: string
+  - name: clean_percent
+    description: A percentage written as 50%, 0.50 or fifty percent, as a number from 0 to 100.
+    arguments:
+      - name: column
+        type: string
+  - name: clean_ticker
+    description: A ticker trimmed, upper case and with a hyphen before a share class. Old tickers are mapped in silver.
+    arguments:
+      - name: column
+        type: string
+  - name: clean_household_id
+    description: HH45 or hh-00045 as HH-00045.
+    arguments:
+      - name: column
+        type: string
+  - name: clean_transaction_id
+    description: TR20260908000127 as TR-20260908-000127.
+    arguments:
+      - name: column
+        type: string
+  - name: account_number
+    description: The custodian's two-part account number, 8812 and 4471-09, as 8812-4471-09.
+    arguments:
+      - name: office_column
+        type: string
+      - name: account_column
+        type: string
+  - name: clean_phone
+    description: An area code and a number in two fields, 212 and 555-0142, as +12125550142.
+    arguments:
+      - name: area_column
+        type: string
+      - name: number_column
+        type: string
+  - name: clean_label
+    description: A label variant, such as Moderate Growth or MOD_GROWTH, as its code from the label_maps seed.
+    arguments:
+      - name: field
+        type: string
+      - name: column
+        type: string

@@ -1,0 +1,14 @@
+# The AML schema (README, Governance): secure views for the AML officer, over silver tables whose
+# policies decide the rows. Granted only to AML_OFFICER, through the schema's future grants.
+version: 2
+
+models:
+  - name: aml_officer_flags
+    description: Every suspicious-activity flag, with its household and advisor. AML officer only.
+    columns:
+      - name: flag_id
+        data_tests: [unique, not_null]
+  - name: aml_officer_flag_transactions
+    description: The transactions behind each flag. AML officer only.
+  - name: aml_officer_kyc
+    description: Each client's identity and KYC status, unmasked for the AML officer.

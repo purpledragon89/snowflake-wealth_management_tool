@@ -24,6 +24,23 @@ seeds:
           - accepted_values:
               arguments:
                 values: [US_EQUITY, INTL_EQUITY, BOND]
+      - name: sector
+        description: The company's GICS sector, from Wikipedia's S&P 500 article at revision 1373104626. Empty for an ETF.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values:
+                  - Communication Services
+                  - Consumer Discretionary
+                  - Consumer Staples
+                  - Energy
+                  - Financials
+                  - Health Care
+                  - Industrials
+                  - Information Technology
+                  - Materials
+                  - Real Estate
+                  - Utilities
 
   - name: market_holidays
     description: Every NYSE full-day closure and early close, 2026 to 2028 (design plan, Decision 9).
@@ -74,4 +91,27 @@ seeds:
     description: Each label variant a source sends, mapped to its standard code. Staging inlines it as a CASE.
     columns:
       - name: code
+        data_tests: [not_null]
+
+  - name: model_portfolios
+    description: >-
+      Each risk profile's model portfolio target by asset class, in percent. Gold's ALLOCATION uses it
+      for a household without an investment policy statement. Written from the generator's
+      portfolios.ASSET_CLASS_TARGETS; a pytest keeps the two equal.
+    config:
+      column_types:
+        target_pct: number(5, 2)
+    columns:
+      - name: risk_profile
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [CONSERVATIVE, MODERATE, MODERATE_GROWTH, GROWTH, AGGRESSIVE]
+      - name: asset_class
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [US_EQUITY, INTL_EQUITY, BOND, CASH]
+      - name: target_pct
         data_tests: [not_null]

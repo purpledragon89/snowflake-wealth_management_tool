@@ -1,0 +1,265 @@
+# Gold (README, Gold). Each README view is a _BASE table plus a secure view generated from the
+# table's YAML by macros/gold_view.sql, so every column of a _BASE table must be listed here, in
+# order. config.meta.pii marks a column the view masks, with the governance function of that name.
+# A table without household_id must be marked config.meta.public: true.
+version: 2
+
+models:
+  # --- Base tables --------------------------------------------------------------------------------
+
+  - name: gold_households_base
+    description: Each household, with its advisor, branch, risk profile, concentration limit and latest assets.
+    columns:
+      - name: household_id
+        data_tests: [unique, not_null]
+      - name: household_name
+      - name: primary_advisor_id
+      - name: primary_advisor_name
+      - name: branch_id
+      - name: branch_name
+      - name: risk_profile
+        description: Its active clients' risk profile, the most conservative if they differ.
+      - name: client_risk_profiles
+        description: How many different risk profiles its active clients have. 1 for every household today.
+      - name: fee_tier
+        description: The fee tier the CRM records.
+      - name: concentration_limit_pct
+        description: The largest share of the household's assets one stock may be, in percent.
+        data_tests: [not_null]
+      - name: limit_source
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [investment policy statement, firm default]
+      - name: statement_effective_date
+      - name: statement_file_name
+      - name: aum
+        description: Market value of all its accounts at the latest business date.
+      - name: aum_as_of
+      - name: is_active
+
+  - name: gold_clients_base
+    description: Each client's current record. Deleted clients are kept, with is_active false.
+    columns:
+      - name: client_id
+        data_tests: [unique, not_null]
+      - name: household_id
+        data_tests: [not_null]
+      - name: first_name
+      - name: last_name
+      - name: date_of_birth
+        config:
+          meta:
+            pii: DATE_OF_BIRTH
+      - name: tax_id
+        config:
+          meta:
+            pii: TAX_ID
+      - name: email
+      - name: phone
+      - name: risk_profile
+      - name: risk_score
+      - name: risk_assessed_on
+      - name: kyc_status
+      - name: kyc_verified_on
+      - name: advisor_id
+      - name: is_active
+
+  - name: gold_accounts_base
+    description: Each account, open or closed.
+    columns:
+      - name: account_number
+        config:
+          meta:
+            pii: ACCOUNT_NUMBER
+        data_tests: [unique, not_null]
+      - name: household_id
+        data_tests: [not_null]
+      - name: client_id
+        description: Empty for a joint or trust account.
+      - name: account_type
+      - name: model_portfolio
+      - name: status
+      - name: opened_on
+      - name: closed_on
+
+  - name: gold_holdings_daily_base
+    description: >-
+      Every account's holdings at each day's close, valued at PRICES_DAILY's close, cash at 1.00, with
+      each position's weight in its household.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [business_date, account_number, ticker]
+    columns:
+      - name: business_date
+        data_tests: [not_null]
+      - name: account_number
+        config:
+          meta:
+            pii: ACCOUNT_NUMBER
+      - name: household_id
+        data_tests: [not_null]
+      - name: ticker
+      - name: is_cash
+      - name: security_type
+      - name: asset_class
+        data_tests: [not_null]
+      - name: sector
+      - name: quantity
+      - name: price
+        description: The day's close from PRICES_DAILY; 1.00 for cash.
+        data_tests: [not_null]
+      - name: market_value
+      - name: cost_basis
+      - name: unrealized_gain
+      - name: weight_in_household_pct
+        description: >-
+          The position's share of its household's assets that day, in percent. Summed over the
+          household's accounts, the household's weight in the security.
+      - name: _loaded_at
+        description: When the positions file behind the row was loaded.
+
+  - name: gold_transactions_base
+    description: Every transaction, with its signed amount and Mountain Time timestamp.
+    columns:
+      - name: transaction_id
+        data_tests: [unique, not_null]
+      - name: business_date
+      - name: account_number
+        config:
+          meta:
+            pii: ACCOUNT_NUMBER
+      - name: household_id
+        data_tests: [not_null]
+      - name: type
+      - name: ticker
+      - name: quantity
+      - name: price
+      - name: amount
+        description: Negative for BUY, WITHDRAWAL and FEE; positive otherwise.
+      - name: method
+      - name: traded_at
+      - name: _loaded_at
+
+  - name: gold_performance_daily_base
+    description: >-
+      Each household's market value, net flows and time-weighted returns on each business date, net
+      of fees. Returns are fractions: 0.012 is 1.2%.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [household_id, business_date]
+    columns:
+      - name: household_id
+        data_tests: [not_null]
+      - name: business_date
+      - name: market_value
+      - name: prior_market_value
+      - name: net_flows
+        description: Deposits minus withdrawals, treated as arriving at the end of the day.
+      - name: daily_return
+        description: Empty on a household's first day.
+      - name: month_to_date_return
+      - name: quarter_to_date_return
+      - name: year_to_date_return
+      - name: since_start_return
+        description: Linked from the history's first day.
+      - name: _loaded_at
+
+  - name: gold_allocation_base
+    description: >-
+      Each household's actual weight by asset class on the latest business date, against its
+      statement's target, otherwise its model portfolio's. All in percent.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [household_id, asset_class]
+    columns:
+      - name: household_id
+        data_tests: [not_null]
+      - name: asset_class
+      - name: as_of
+      - name: market_value
+      - name: actual_pct
+      - name: target_pct
+        data_tests: [not_null]
+      - name: target_source
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [investment policy statement, model portfolio]
+      - name: drift_pct
+        description: Actual minus target, in percentage points.
+
+  - name: gold_fees_base
+    description: Each household's quarterly fee, due and charged.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [household_id, quarter_start]
+    columns:
+      - name: household_id
+        data_tests: [not_null]
+      - name: quarter_start
+        description: The quarter's first trading day, when the fee is charged.
+      - name: quarter
+      - name: aum_date
+        description: The previous close, whose assets the fee is charged on.
+      - name: aum
+      - name: fee_tier
+        description: The highest tier the assets reach.
+      - name: crm_fee_tier
+        description: The fee tier the CRM records, for comparison.
+      - name: annual_fee
+      - name: fee_due
+      - name: fee_charged
+      - name: difference
+        description: Charged minus due. Zero when the fee was charged correctly.
+
+  - name: gold_securities_base
+    description: Public reference data. Every security in the universe.
+    config:
+      meta:
+        public: true
+    columns:
+      - name: ticker
+        data_tests: [unique, not_null]
+      - name: cik
+      - name: company_name
+      - name: security_type
+      - name: asset_class
+      - name: sector
+
+  - name: gold_prices_daily_base
+    description: Public reference data. Each security's close on each trading day.
+    config:
+      meta:
+        public: true
+    columns:
+      - name: ticker
+      - name: business_date
+      - name: close
+
+  # --- Secure views, generated by gold_view ----------------------------------------------------------
+
+  - name: gold_households
+    description: Households the user may see. Built from gold_households_base.
+  - name: gold_clients
+    description: Clients the user may see, with date of birth and tax ID masked according to role.
+  - name: gold_accounts
+    description: Accounts the user may see, with the account number masked according to role.
+  - name: gold_holdings_daily
+    description: Daily holdings the user may see, with the account number masked according to role.
+  - name: gold_transactions
+    description: Transactions the user may see, with the account number masked according to role.
+  - name: gold_performance_daily
+    description: Daily performance of the households the user may see.
+  - name: gold_allocation
+    description: Allocation of the households the user may see.
+  - name: gold_fees
+    description: Fees of the households the user may see.
+  - name: gold_securities
+    description: Every security. Public reference data, no row filter.
+  - name: gold_prices_daily
+    description: Every close. Public reference data, no row filter.

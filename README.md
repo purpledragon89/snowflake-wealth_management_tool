@@ -19,23 +19,24 @@ I wanted to explore the areas where Snowflake differentiates itself from competi
 
 1. [Overview](#overview)
 2. [Getting started](#getting-started)
-3. [Who uses it](#who-uses-it)
-4. [Why Snowflake](#why-snowflake)
-5. [Why Cortex: where it enforces permissions, and where it doesn't](#why-cortex)
-6. [Data sources and caveats](#data-sources-and-caveats)
-7. [Architecture decisions](#architecture-decisions)
-8. [Architecture diagram](#architecture-diagram)
-9. [Data flow](#data-flow)
-10. [Sources and landing](#sources-and-landing)
-11. [Bronze](#bronze)
-12. [Silver](#silver)
-13. [Streaming](#streaming)
-14. [Gold](#gold)
-15. [AI layer](#ai-layer)
-16. [Governance](#governance)
-17. [Roles](#roles)
-18. [Cost management](#cost-management)
-19. [Roadmap](#roadmap)
+3. [The demo](#the-demo)
+4. [Who uses it](#who-uses-it)
+5. [Why Snowflake](#why-snowflake)
+6. [Why Cortex: where it enforces permissions, and where it doesn't](#why-cortex)
+7. [Data sources and caveats](#data-sources-and-caveats)
+8. [Architecture decisions](#architecture-decisions)
+9. [Architecture diagram](#architecture-diagram)
+10. [Data flow](#data-flow)
+11. [Sources and landing](#sources-and-landing)
+12. [Bronze](#bronze)
+13. [Silver](#silver)
+14. [Streaming](#streaming)
+15. [Gold](#gold)
+16. [AI layer](#ai-layer)
+17. [Governance](#governance)
+18. [Roles](#roles)
+19. [Cost management](#cost-management)
+20. [Roadmap](#roadmap)
 
 ## Overview
 
@@ -199,6 +200,21 @@ From then on, `catch_up` runs each weekday morning and brings the data up to the
 ### Later steps
 
 _TODO_: the silver and gold models, the AI layer, and how to start a streaming demo.
+
+## The demo
+
+The demo runs on data that's already loaded. Gold and the AI layer read stored tables that keep their data between runs, so nothing needs to run during a demo except the questions. It goes in four parts.
+
+1. **How the data got here.** The Prefect flow runs that generated each day's files and loaded them, the load audit's record of every file, and dbt's lineage from bronze through silver to gold, with the tests that stood between each layer.
+2. **What the data is.** Gold's views: households, holdings, performance, allocation and fees, valued at real closing prices. Then a few of the problems the sources planted, as they arrived in bronze and as silver repaired them.
+3. **Governance and roles.** The `PII` tag and its masking, the row access policies and `MY_HOUSEHOLDS`, the secure views that are the only way into gold, and the roles in [Who uses it](#who-uses-it).
+4. **Each demo user, signed in by hand.** Each one signs in with their own password and MFA, so the session is theirs, not an admin's pretending to be them:
+   - **Advisor A and Advisor B** ask the assistant the same question and get different answers, each about their own clients, with tax IDs showing the last four digits.
+   - **The branch manager** sees both advisors' clients with tax IDs, account numbers and dates of birth masked, and works the review queue.
+   - **Compliance** sees every branch unmasked, and the agent's audit trail.
+   - **The AML officer** reads the suspicious-activity flags, which no other role can see, and has no assistant at all.
+
+The AI features each user shows are described in [AI layer](#ai-layer). A streaming demo, with live prices and alerts, comes with the [Streaming](#streaming) step.
 
 ## Who uses it
 
@@ -378,7 +394,7 @@ Field-level schemas, sample records, volumes and the data-quality problems plant
 |---|---|---|---|---|
 | SEC filings | 10-K, 10-Q and 8-K text and fundamentals for the [company universe](#company-universe) over two fiscal years | — | Snowflake Marketplace (real) | The research half of every advisor question. Read in place, with no pipeline to build. |
 | Market prices | Daily closing prices and dividends for the 97 companies and four ETFs | Intraday market data | Yahoo Finance, through the open-source yfinance library (real) | The end-of-day price of every position on every day, including the six months of history, and the dividends paid on holdings. The free Marketplace listing has closes too, but no dividends, and its only close may be the after-hours price rather than the official one. The ETFs serve as benchmarks and also hold the bond and international parts of model portfolios, since the 97 companies are all US stocks. |
-| Security master | Ticker, CIK, company name, and sector from SEC industry (SIC) codes | CUSIP, ISIN, GICS sectors, geographic revenue exposure, FX rates | The universe seed and Marketplace company data | Ticker and CIK are enough to join holdings to filings. CUSIP, ISIN and GICS are licensed data. Every holding is in US dollars, so FX adds nothing. |
+| Security master | Ticker, CIK, company name, and GICS sector | CUSIP, ISIN, GICS industries and sub-industries, geographic revenue exposure, FX rates | The universe seed | Ticker and CIK are enough to join holdings to filings, and the sector is enough to group them. CUSIP and ISIN are licensed data. Every holding is in US dollars, so FX adds nothing. |
 | Client and household profile | Demographics, risk tolerance, tax filing status, households and relationships, beneficiaries, KYC status | Full KYC case records | Synthetic (Python) | This is the PII that the masking and row access policies protect. Case management is a system of its own. |
 | Investment policy statements | About 25 short PDFs with target allocations and concentration limits | — | Synthetic PDFs | Cortex extracts each client's concentration limit, which sets the threshold for streaming alerts, and the text is searchable, so an advisor can ask what a client's statement says about restrictions. This shows document AI on private data. |
 | Accounts and custodial holdings | Account numbers, account types (taxable, IRA, Roth IRA, joint, trust), custodian IDs, daily position snapshots with quantity, total cost basis and market value, cash | Tax lots; 401(k) accounts | Synthetic, generated from model portfolios matched to each client's risk profile, with some planted concentrated positions | Needed for AUM, allocation and concentration. A 401(k) is held by the employer plan's record keeper, not the firm's custodian, so it's a held-away asset and is excluded along with financial planning. |
@@ -443,7 +459,7 @@ Field-level schemas, sample records, volumes and the data-quality problems plant
 - **Corporate actions** such as splits and mergers aren't processed. Yahoo's closes are adjusted for splits, so a company that split during the history window is dropped from the universe before the first run. Booking Holdings, for a 25-for-1 split on April 6, 2026, and FedEx were dropped this way. FedEx didn't split: Yahoo records its spin-off of FedEx Freight on June 1, 2026 as a 1.241-for-1 split and adjusts the earlier closes, so a spin-off is treated as a split. A later split stops the daily flow until someone handles it. Because the demo runs three months behind, Yahoo's closes already reflect the split before the demo reaches its date, as Sandisk's 8-for-1 split did, so it's the price tests that catch it: a close that falls more than 40% in a day, or closes off a whole cent. A small split, such as 3-for-2, can take a few days to show.
 - **Dividends** are real, but each is paid on the tenth trading day after its ex-dividend date, because Yahoo doesn't give pay dates. Most large US companies pay between a few days and four weeks after it.
 - **Identifiers** are ticker and CIK only. CUSIP and ISIN are licensed; a production build would use a licensed security master, for example from a paid Marketplace listing.
-- **Sectors** come from SEC industry (SIC) codes, not GICS, which is licensed.
+- **Sectors** are GICS sector names as Wikipedia's S&P 500 list publishes them, from the same revision as the replacement companies, saved in the universe seed. GICS is licensed by S&P and MSCI, and a firm would take sectors from its licensed security master, with industries and sub-industries as well. ETFs have no sector.
 - **Benchmarks** are ETF prices, such as SPY, standing in for index levels, which are licensed.
 - **Currency** is US dollars only.
 - **Fees** follow one tiered AUM schedule, with no revenue splits or compensation.
@@ -498,7 +514,7 @@ Each row records a choice, what I compared it with, why I chose it and what I ga
 |---|---|---|---|
 | **Transformations:** dbt, with incremental models for the batch path and Dynamic Tables for the streaming path | Snowflake Dynamic Tables and tasks alone; running dbt inside Snowflake | dbt keeps every transformation as version-controlled SQL with lineage, documentation and tests, which is how many data teams already work. Streaming models are still Dynamic Tables with a one-minute target lag: dbt deploys them, and Snowflake refreshes them, so alerts don't wait for a dbt run. | Another tool to run, outside Snowflake. dbt runs from my machine through Prefect. |
 | **LLM enrichment:** incremental dbt models that call AI functions once per new row, with full refresh disabled | AI functions inside Dynamic Tables; AI at query time; streams and tasks | A full rebuild would call the model again for every row. With full refresh disabled, even a forced rebuild can't do that, and stored results are cheap to query. | Rebuilding after a logic change has to be done deliberately, by overriding the setting. A run that fails partway pays for its model calls again on retry. |
-| **Data quality:** known problems never reach gold. Silver repairs every one, and a dbt test suite proves it, covering correctness (keys, relationships, accepted values, reconciliation checks and unit tests for calculations) and source freshness. | Snowflake data metric functions; quarantine tables; warning about problems in gold | One testing framework, versioned with the models it checks. The sources send badly formatted or wrong values, never missing ones, so a rule in silver can repair each problem. Every test on a model that feeds gold is set to error, so if a value gets past the rules, gold doesn't build and keeps its last good data. | Silver can only fix problems someone anticipated. A new format stops gold from updating until a rule is added. Tests run only when dbt runs, so while the streaming flow runs, Prefect also runs `dbt source freshness` on the streaming sources every five minutes. |
+| **Data quality:** known problems never reach gold. Silver repairs every one, and a dbt test suite proves it, covering correctness (keys, relationships, accepted values, reconciliation checks and unit tests for calculations) and completeness (a loaded file for every source on every trading day). | Snowflake data metric functions; quarantine tables; warning about problems in gold | One testing framework, versioned with the models it checks. The sources send badly formatted or wrong values, never missing ones, so a rule in silver can repair each problem. Every test on a model that feeds gold is set to error, so if a value gets past the rules, gold doesn't build and keeps its last good data. | Silver can only fix problems someone anticipated. A new format stops gold from updating until a rule is added. Tests run only when dbt runs, so while the streaming flow runs, Prefect also runs `dbt source freshness` on the streaming sources every five minutes. |
 | **Prices:** every end-of-day price is the real close from Yahoo Finance. While the stream runs, simulated ticks drive live holdings and alerts. The next morning's flow records the real close, which takes over from the last tick. | One simulated series that carries scripted drops forward and follows real daily changes after them; one merged table with a source column | Valuations, AUM and returns follow the real market, and no simulated drift builds up. A demo covers part of a trading day, so the gap between its last tick and the real close is movement the stream didn't show. | A scripted drop lasts only for its session. An alert can point to a drop the closing prices never show, so drafting keeps the price that triggered it (see [Streaming](#streaming)). |
 
 ### AI
@@ -584,11 +600,12 @@ One Prefect flow runs per business day, taking the business date as its input. I
 2. It generates that day's files for each batch source.
 3. It uploads them to the batch stage as the ingest service.
 4. It runs `COPY INTO` for each folder and writes each file's result to the load audit (see [Bronze](#bronze)). A file with errors is skipped whole, never half-loaded, because a partial positions file would misstate AUM.
-5. It runs `dbt source freshness` on the batch sources. If a day's file is missing, the flow stops here, and gold keeps the last complete day.
-6. It runs `dbt build` on silver, which updates silver and runs its tests.
-7. Only if every silver test passed, it runs `dbt build` on gold, so gold is never built from data that failed a test. A failure at any step fails the flow, and Prefect shows where.
+Steps 1 to 4 run for each business date. Once the last date has loaded, the run builds silver and gold once:
 
-The first run downloads and records the real closes for the 126 trading days of history in one pass, then runs the flow once for each of those dates, oldest first, to backfill the history. After that, a scheduled run brings the data up to the demo's today one date at a time, so a day when my machine was off is filled in on the next run.
+5. It runs `dbt build` on silver, which updates silver and runs its tests. One test checks that every source has a loaded file for every trading day, so if a day's file is missing, the build fails here and gold keeps the last complete day.
+6. Only if every silver test passed, it runs `dbt build` on gold, so gold is never built from data that failed a test. A failure at any step fails the flow, and Prefect shows where.
+
+The first run downloads and records the real closes for the 126 trading days of history in one pass, then loads each of those dates, oldest first, and builds silver and gold at the end. After that, a scheduled run brings the data up to the demo's today, loading each date it missed and building once, so a day when my machine was off is filled in on the next run. Silver's incremental models take every new row at once, so one build covers any number of dates.
 
 ### Idempotency
 
@@ -689,9 +706,9 @@ dbt builds silver in two steps, both in the `SILVER` schema:
 
 | Table | One row per | Built from | What it adds |
 |---|---|---|---|
-| `SECURITIES` | Security | Universe seed and Marketplace company data | Ticker, CIK, name, security type, asset class and sector |
+| `SECURITIES` | Security | Universe seed | Ticker, CIK, name, security type, asset class and sector |
 | `BRANCHES`, `ADVISORS`, `HOUSEHOLDS`, `CLIENTS` | Record | CRM | Current values. Deleted records are kept and marked. |
-| `CLIENTS_HISTORY`, `HOUSEHOLDS_HISTORY` | Version of a record | dbt snapshots of the CRM | Risk profile, KYC status and advisor as of any past date |
+| `CLIENTS_HISTORY`, `HOUSEHOLDS_HISTORY` | Version of a record | Every CRM change in bronze | Risk profile, KYC status and advisor as of any past date |
 | `ACCOUNTS` | Account | Custodian accounts | |
 | `POSITIONS_DAILY` | Account, security and business date | Custodian positions | Derived price, average cost per share and unrealized gain |
 | `TRANSACTIONS` | Transaction | Custodian transactions | Correctly signed amounts and one Mountain Time timestamp |
@@ -704,7 +721,7 @@ dbt builds silver in two steps, both in the `SILVER` schema:
 | `CLIENT_PASSAGES` | Passage of client text | `NOTES`, `CALLS`, `IPS_PASSAGES` and approved outreach from the review queue | Redacted text only, with household, document type and date, for the client documents search |
 | `AML_FLAGS`, `AML_FLAG_TRANSACTIONS` | Flag; flagged transaction | Compliance extract | The AML-only row access policy |
 
-Four dbt seeds hold reference data: the company universe, the fee schedule, old tickers mapped to current ones with the dates each mapping applies, and the label variants mapped to standard codes. Seeds load straight into `SILVER`. They're written and reviewed in the repo, so there's no raw copy for bronze to keep.
+Five dbt seeds hold reference data: the company universe with each company's sector, the market holiday calendar, the fee schedule, old tickers mapped to current ones with the dates each mapping applies, and the label variants mapped to standard codes. Seeds load straight into `SILVER`. They're written and reviewed in the repo, so there's no raw copy for bronze to keep.
 
 ### Cleaning rules
 
@@ -732,8 +749,9 @@ The full list, with where each problem is planted, is in [docs/specs-data-source
 
 - **A null means a missed format.** Because the sources never omit a value, a null after cleaning can only mean that no rule matched. A `not_null` test on every cleaned column turns that into a failed build instead of a silent gap.
 - **Codes, keys and IDs are checked.** `accepted_values` covers codes, `unique` covers keys, and `relationships` checks that every ID points at a real record.
+- **Every day is there.** Each source has a loaded file for every trading day from the start of the history through the latest recorded close, from the load audit. A missing day fails the build.
 - **The numbers reconcile.** Each day's positions equal the prior day's plus that day's transactions. Each derived price is within a cent of that day's close. Each statement's target allocation adds up to 100%.
-- **Each rule is unit-tested.** dbt unit tests give each cleaning macro one row in every known format, including a trade time on each side of a daylight-saving change, and check the output.
+- **Each rule is unit-tested.** A dbt test runs each cleaning macro on one row in every known format, and on formats it must reject, including trade times on each side of a daylight-saving change and the night New York and Denver change an hour apart, and checks the output.
 
 Every one of these tests is set to error. If one fails, gold doesn't build and keeps its last good data.
 
@@ -742,7 +760,7 @@ Every one of these tests is set to error. If one fails, gold doesn't build and k
 - **The latest version wins.** For each key, silver keeps the row from the highest file version, and then the latest load.
 - **Only new rows are processed.** Incremental models read bronze rows loaded since their last run and merge them on the business key.
 - **Deleted CRM records are kept and marked.** Past positions, notes and audit records still refer to them.
-- **CRM history comes from dbt snapshots.** Snapshots record each change to clients and households, so gold can judge a trade against the risk profile in force when it was made, not today's. The backfill runs one business date at a time, so the six months of history are recorded the same way.
+- **CRM history is built from bronze.** The CRM sends only the records that changed each day, with their `updated_at`, and bronze keeps every file, so bronze already holds every version. `CLIENTS_HISTORY` and `HOUSEHOLDS_HISTORY` hold one row per version, valid from its `updated_at` until the next one's, so gold can judge a trade against the risk profile in force when it was made, not today's. A deleted record's last version is closed and marked inactive.
 
 ### AI enrichment
 
@@ -768,8 +786,8 @@ Both AI models are incremental with full refresh disabled, so each document is s
 | **Rules clean the structured data, not AI** | `AI_CLASSIFY` or `AI_COMPLETE` to standardize values | Rules cost nothing, are deterministic and can be unit-tested. | Each new format needs a new rule. A format nobody anticipated fails the build until someone adds one, so gold can fall a day behind. |
 | **Fail the build, don't quarantine** | Quarantine tables; warn and continue | Every planted problem can be repaired, so a row that can't be repaired means a missing rule, not bad data to set aside. Gold never shows a partial picture. | One unrepaired value stops gold from updating at all. |
 | **The latest version wins** | The first version wins; keep every version | Custodians send corrections as new versions of a file. | Earlier versions exist only in bronze. |
-| **CRM history from dbt snapshots** | History built by hand; no history | Suitability is judged against the risk profile in force at the time. | Snapshots record only what they see at each run, so two changes to one client in a day keep only the last. |
-| **Transient tables, except snapshots and AI results** | Permanent tables throughout | Transient is dbt's default on Snowflake. Silver can be rebuilt from bronze, so Fail-safe would add storage cost without adding protection. Snapshots and AI results are set to permanent: history could only be rebuilt by replaying every business date, and AI results only by paying for the model calls again. | Transient tables keep at most one day of Time Travel and have no Fail-safe. |
+| **CRM history built from every version in bronze** | dbt snapshots; no history | Suitability is judged against the risk profile in force at the time. Snapshots record only what they see when they run, so they'd have missed the six months of history, which loaded before dbt first ran, and would keep only the last of two changes in a day. Bronze has every version, so the history can be rebuilt at any time. | History is only as good as the CRM's `updated_at`. |
+| **Transient tables, except AI results** | Permanent tables throughout | Transient is dbt's default on Snowflake. Silver and gold can be rebuilt from bronze, so Fail-safe would add storage cost without adding protection. AI results are set to permanent, because they could only be rebuilt by paying for the model calls again. | Transient tables keep at most one day of Time Travel and have no Fail-safe. Their data persists between runs like any table's. |
 | **Tags set by dbt, checked by a test** | Tag propagation; classification alone | The tag sits next to the column definition and is reapplied on every build. Tag propagation could carry tags from bronze, but a tag on a JSON column could spread to every field extracted from it and mask harmless ones such as risk profile. | The transform service needs permission to apply tags, so it could also remove them. The test and classification are the check on that. |
 
 ## Streaming
@@ -843,7 +861,7 @@ Gold holds the business-ready data that people and the agent use. Business roles
 3. **A tag-based row access policy is a second layer.** A tag on the `GOLD` schema attaches the household row access policy to every table in it that has a `household_id` column, including a table dbt has just rebuilt. The policy reads the same mappings as `MY_HOUSEHOLDS`, so the two layers can't disagree about who sees what. If a table is granted by mistake, or a view is written without its filter, the policy still holds.
 4. **Column tags are a second layer for masking.** dbt reapplies the tags after each build, so tag-based masking covers the tables too. The tag's policies pass no household, so they decide by role alone and are coarser than the views: through a table granted by mistake, a producing branch manager would see advisor-level values for the whole branch, not only their own clients. A value can pass through both layers, so each masking function gives the same result whether it's applied once or twice.
 
-One dbt macro generates every gold view from its model's YAML, so nobody writes a filter or a masking call by hand. The transform service can read `MY_HOUSEHOLDS`, which it needs to build the views, but the service itself has no households, so it gets no rows and never sees the mappings.
+dbt creates every gold object. Each view is its own dbt model, built by one macro from its `_BASE` model's YAML as a secure view, so nobody writes a filter or a masking call by hand, and the views appear in dbt's lineage and tests like any model. The transform service can read `MY_HOUSEHOLDS`, which it needs to build the views, but the service itself has no households, so it gets no rows and never sees the mappings.
 
 **Every client table is at household grain or finer.** Each gold table with client data has one row per household or finer, and carries `household_id`. Branch and firm totals are computed when someone asks, from the rows that person may see, so a stored total can't reveal other advisors' numbers. The tag-based policy silently skips a table without a `household_id` column, so a dbt test checks that every client table has one.
 

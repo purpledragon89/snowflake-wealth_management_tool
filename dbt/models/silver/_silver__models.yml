@@ -27,3 +27,667 @@ models:
     columns:
       - name: demo_today
         data_tests: [not_null]
+
+  # ---------------------------------------------------------------------------------------------
+  # Entity tables (build plan, step 4). Staging tests every cleaned value and code; these test
+  # what silver adds: one row per key, every ID pointing at a real record, and the joins.
+  # A column's config.meta.pii is the PII tag value dbt sets on it (step 6).
+  # ---------------------------------------------------------------------------------------------
+
+  - name: securities
+    description: Every security in the universe seed, with its CIK, type, asset class and GICS sector.
+    columns:
+      - name: ticker
+        data_tests: [unique, not_null]
+      - name: cik
+      - name: company_name
+        data_tests: [not_null]
+      - name: security_type
+        data_tests: [not_null]
+      - name: asset_class
+        data_tests: [not_null]
+      - name: sector
+        description: The company's GICS sector. Empty for the four ETFs.
+
+  - name: branches
+    description: Each branch's latest CRM record. Deleted records are kept, with is_active false.
+    columns:
+      - name: branch_id
+        data_tests: [unique, not_null]
+      - name: branch_name
+      - name: city
+      - name: state
+      - name: is_active
+        description: False once the CRM has deleted the record.
+        data_tests: [not_null]
+      - name: updated_at
+        description: When the CRM last changed the record, in Mountain Time.
+      - name: changed_on
+        description: The business date of the CRM file that carried the latest version.
+
+  - name: advisors
+    description: Each advisor's latest CRM record. Deleted records are kept, with is_active false.
+    columns:
+      - name: advisor_id
+        data_tests: [unique, not_null]
+      - name: first_name
+      - name: last_name
+      - name: branch_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('branches')
+                field: branch_id
+      - name: hire_date
+      - name: is_active
+        data_tests: [not_null]
+      - name: updated_at
+      - name: changed_on
+
+  - name: households
+    description: Each household's latest CRM record. Deleted records are kept, with is_active false.
+    columns:
+      - name: household_id
+        data_tests: [unique, not_null]
+      - name: household_name
+      - name: primary_advisor_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('advisors')
+                field: advisor_id
+      - name: branch_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('branches')
+                field: branch_id
+      - name: fee_tier
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('fee_schedule')
+                field: tier
+      - name: is_active
+        data_tests: [not_null]
+      - name: updated_at
+      - name: changed_on
+
+  - name: clients
+    description: >-
+      Each client's latest CRM record. Deleted records are kept, with is_active false: the one
+      delete in the history is a duplicate client created by mistake. CLIENTS_HISTORY keeps every
+      version.
+    columns:
+      - name: client_id
+        data_tests: [unique, not_null]
+      - name: household_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('households')
+                field: household_id
+      - name: first_name
+      - name: last_name
+      - name: date_of_birth
+        config:
+          meta:
+            pii: DATE_OF_BIRTH
+      - name: tax_id
+        config:
+          meta:
+            pii: TAX_ID
+      - name: email
+      - name: phone
+        description: E.164, such as +13035550142.
+      - name: tax_filing_status
+      - name: risk_score
+      - name: risk_profile
+      - name: risk_assessed_on
+      - name: beneficiaries
+      - name: kyc_status
+      - name: kyc_verified_on
+      - name: advisor_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('advisors')
+                field: advisor_id
+      - name: is_active
+        data_tests: [not_null]
+      - name: updated_at
+      - name: changed_on
+
+  - name: accounts
+    description: >-
+      Each custodian account's latest record, open or closed. A joint or trust account has no
+      single client.
+    columns:
+      - name: account_number
+        config:
+          meta:
+            pii: ACCOUNT_NUMBER
+        data_tests: [unique, not_null]
+      - name: custodian_id
+      - name: household_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('households')
+                field: household_id
+      - name: client_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('clients')
+                field: client_id
+      - name: account_type
+      - name: opened_on
+      - name: model_portfolio
+      - name: status
+      - name: updated_at
+      - name: changed_on
+
+  - name: positions_daily
+    description: >-
+      Every account's holdings at the close of each business date, cash included, from the latest
+      loaded version of that date's file. Zero quantities are dropped. Incremental: a newly loaded
+      file replaces its whole date.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [business_date, account_number, ticker]
+    columns:
+      - name: business_date
+        data_tests: [not_null]
+      - name: account_number
+        config:
+          meta:
+            pii: ACCOUNT_NUMBER
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('accounts')
+                field: account_number
+      - name: household_id
+        description: The account's household, from ACCOUNTS.
+        data_tests: [not_null]
+      - name: ticker
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('securities')
+                field: ticker
+              config:
+                where: "ticker <> 'CASH'"
+      - name: is_cash
+      - name: quantity
+        description: Whole shares, or dollars for cash. Always above zero.
+        data_tests: [positive]
+      - name: cost_basis_total
+        data_tests: [not_null]
+      - name: market_value
+        data_tests: [not_null]
+      - name: price
+        description: market_value / quantity. A check against PRICES_DAILY, not a price source.
+      - name: avg_cost_per_share
+        description: cost_basis_total / quantity.
+      - name: unrealized_gain
+        description: market_value - cost_basis_total.
+      - name: _file_version
+        description: The version of the date's file the rows came from.
+      - name: _loaded_at
+
+  - name: transactions
+    description: >-
+      Every custodian transaction, one row each, with a signed amount, a current ticker and one
+      Mountain Time timestamp. Incremental: a newly loaded file merges on transaction_id.
+    columns:
+      - name: transaction_id
+        data_tests: [unique, not_null]
+      - name: business_date
+        data_tests: [not_null]
+      - name: account_number
+        config:
+          meta:
+            pii: ACCOUNT_NUMBER
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('accounts')
+                field: account_number
+      - name: household_id
+        description: The account's household, from ACCOUNTS.
+        data_tests: [not_null]
+      - name: type
+      - name: ticker
+        description: The current ticker. Old ones, such as FB, are mapped through ticker_aliases.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('securities')
+                field: ticker
+      - name: quantity
+      - name: price
+      - name: amount
+        description: Negative for BUY, WITHDRAWAL and FEE; positive otherwise.
+      - name: method
+      - name: traded_at
+      - name: _file_version
+      - name: _loaded_at
+
+  # ---------------------------------------------------------------------------------------------
+  # CRM history (build plan, step 5): one row per version, built from every CRM file in bronze.
+  # ---------------------------------------------------------------------------------------------
+
+  - name: clients_history
+    description: >-
+      Every version of every CRM client record, valid from its updated_at until the next one's. Use
+      it for the risk profile, KYC status or advisor in force on a past date. A deleted client's
+      last version has is_active false.
+    data_tests:
+      - valid_history:
+          arguments:
+            key: client_id
+    columns:
+      - name: client_id
+        data_tests: [not_null]
+      - name: household_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('households')
+                field: household_id
+      - name: first_name
+      - name: last_name
+      - name: date_of_birth
+        config:
+          meta:
+            pii: DATE_OF_BIRTH
+      - name: tax_id
+        config:
+          meta:
+            pii: TAX_ID
+      - name: email
+      - name: phone
+      - name: tax_filing_status
+      - name: risk_score
+      - name: risk_profile
+        data_tests: [not_null]
+      - name: risk_assessed_on
+      - name: beneficiaries
+      - name: kyc_status
+      - name: kyc_verified_on
+      - name: advisor_id
+      - name: is_active
+        description: False for the version that deletes the record.
+        data_tests: [not_null]
+      - name: version_number
+        description: 1 for the record's first version.
+      - name: valid_from
+        description: The version's updated_at, in Mountain Time.
+        data_tests: [not_null]
+      - name: valid_to
+        description: The next version's updated_at, exclusive. Empty for the current version.
+      - name: is_current
+      - name: changed_on
+        description: The business date of the CRM file that carried the version.
+
+  - name: households_history
+    description: Every version of every CRM household record, valid from its updated_at until the next one's.
+    data_tests:
+      - valid_history:
+          arguments:
+            key: household_id
+    columns:
+      - name: household_id
+        data_tests: [not_null]
+      - name: household_name
+      - name: primary_advisor_id
+      - name: branch_id
+      - name: fee_tier
+      - name: is_active
+        description: False for the version that deletes the record.
+        data_tests: [not_null]
+      - name: version_number
+        description: 1 for the record's first version.
+      - name: valid_from
+        description: The version's updated_at, in Mountain Time.
+        data_tests: [not_null]
+      - name: valid_to
+        description: The next version's updated_at, exclusive. Empty for the current version.
+      - name: is_current
+      - name: changed_on
+        description: The business date of the CRM file that carried the version.
+
+  # ---------------------------------------------------------------------------------------------
+  # AI enrichment (build plan, step 8). IPS_TERMS is written with gold, which reads it, and builds
+  # only at step 8, on the sample first.
+  # ---------------------------------------------------------------------------------------------
+
+  - name: ips_extractions
+    description: >-
+      AI_EXTRACT's answer for each investment policy statement PDF, as it came back. One row per
+      file, every version kept. Each PDF is sent to the model once; IPS_TERMS reads the terms out.
+    columns:
+      - name: file_name
+        data_tests: [unique, not_null]
+      - name: household_id
+        description: From the file name.
+        data_tests: [not_null]
+      - name: effective_date
+        description: From the file name.
+        data_tests: [not_null]
+      - name: file_version
+        data_tests: [not_null]
+      - name: extraction
+        description: AI_EXTRACT's whole response.
+        data_tests: [not_null]
+      - name: extracted_at
+
+  - name: ips_terms
+    description: >-
+      The terms of each investment policy statement, read from its stored AI_EXTRACT answer. A view,
+      so changing how an answer is read costs no AI call. One row per file, every version kept;
+      gold uses the latest statement in effect.
+    columns:
+      - name: file_name
+        data_tests: [unique, not_null]
+      - name: household_id
+        description: From the file name.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('households')
+                field: household_id
+      - name: effective_date
+        description: From the file name.
+        data_tests: [not_null]
+      - name: file_version
+        data_tests: [not_null]
+      - name: extracted_household_id
+        description: The household ID as the model read it. A test checks it against the file name.
+      - name: extracted_effective_date
+      - name: objective
+      - name: risk_profile
+        data_tests: [not_null]
+      - name: target_us_equity_pct
+        data_tests: [not_null]
+      - name: target_intl_equity_pct
+        data_tests: [not_null]
+      - name: target_bonds_pct
+        data_tests: [not_null]
+      - name: target_cash_pct
+        data_tests: [not_null]
+      - name: max_position_pct
+        description: The single-position limit, in percent.
+        data_tests: [not_null]
+      - name: restrictions
+      - name: raw_extraction
+        description: AI_EXTRACT's whole response, from IPS_EXTRACTIONS.
+      - name: extracted_at
+
+  - name: ips_passages
+    description: >-
+      Each investment policy statement PDF, parsed with AI_PARSE_DOCUMENT and split at its headings
+      into sections of at most 3,000 characters, with a redacted copy of each. Every version kept;
+      CLIENT_PASSAGES takes the latest per household. Each PDF is parsed once.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [file_name, section_index]
+    columns:
+      - name: file_name
+        data_tests: [not_null]
+      - name: household_id
+        description: From the file name.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('households')
+                field: household_id
+      - name: effective_date
+        data_tests: [not_null]
+      - name: file_version
+        data_tests: [not_null]
+      - name: section_index
+        description: The section's place in the statement, from 0.
+        data_tests: [not_null]
+      - name: heading
+        description: The section's heading, the second level if it has one.
+      - name: section_text
+        description: The section as parsed, unredacted.
+        config:
+          meta:
+            pii: UNREDACTED_TEXT
+      - name: section_redacted
+        description: The heading and section, redacted (macros/redaction.sql).
+        data_tests: [not_null]
+      - name: parsed_at
+
+  - name: notes
+    description: >-
+      Every CRM note and email, latest version, with a redacted copy of its body. Each note is
+      redacted once.
+    columns:
+      - name: note_id
+        data_tests: [unique, not_null]
+      - name: household_id
+        data_tests: [not_null]
+      - name: client_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('clients')
+                field: client_id
+      - name: advisor_id
+      - name: channel
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [meeting, phone, email_in, email_out]
+      - name: subject
+        description: The subject, with the pattern pass only.
+      - name: created_at
+        data_tests: [not_null]
+      - name: body
+        description: The note as written, unredacted.
+        config:
+          meta:
+            pii: UNREDACTED_TEXT
+      - name: body_redacted
+        description: AI_REDACT, then the pattern pass.
+        data_tests: [not_null]
+      - name: redacted_at
+
+  - name: calls
+    description: >-
+      Every recorded call, with a redacted copy of its transcript, redacted in pieces of about 2,000
+      characters cut at line breaks. Each call is redacted once.
+    columns:
+      - name: call_id
+        data_tests: [unique, not_null]
+      - name: household_id
+        data_tests: [not_null]
+      - name: client_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('clients')
+                field: client_id
+      - name: advisor_id
+      - name: direction
+      - name: started_at
+        data_tests: [not_null]
+      - name: duration_seconds
+      - name: transcript
+        description: The transcript as recorded, unredacted.
+        config:
+          meta:
+            pii: UNREDACTED_TEXT
+      - name: transcript_redacted
+        data_tests: [not_null]
+      - name: redaction_pieces
+        description: How many pieces the transcript was redacted in.
+        data_tests: [positive]
+      - name: redacted_at
+
+  - name: client_passages
+    description: >-
+      What the client documents search indexes: notes and emails, call transcripts and each
+      household's latest investment policy statement, redacted, in passages of about 512 tokens.
+    columns:
+      - name: passage_id
+        data_tests: [unique, not_null]
+      - name: household_id
+        data_tests: [not_null]
+      - name: client_id
+        description: Empty for a statement, which belongs to the household.
+      - name: document_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [note, email, call, investment policy statement]
+      - name: document_id
+        description: The note, call or statement file the passage comes from.
+        data_tests: [not_null]
+      - name: document_date
+        data_tests: [not_null]
+      - name: passage_index
+        description: >-
+          The passage's place in its document. For a statement, the section index times 100 plus the
+          passage's place in the section.
+      - name: passage_text
+        description: >-
+          Redacted text only. A note is one passage; calls and statements are split at 2,000
+          characters (tests/silver/client_passages_cover_sources.sql checks the length).
+        data_tests: [not_null]
+      - name: added_at
+
+  # ---------------------------------------------------------------------------------------------
+  # Company filings (build plan, step 7): the Marketplace's 10-Ks for the universe, read in place.
+  # ---------------------------------------------------------------------------------------------
+
+  - name: filings
+    description: Each universe company's two latest 10-Ks filed by DEMO_TODAY, with the length of the two items kept.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [cik, recency]
+    columns:
+      - name: ticker
+        data_tests: [not_null]
+      - name: cik
+        data_tests: [not_null]
+      - name: company_name
+      - name: adsh
+        description: The SEC accession number.
+        data_tests: [unique, not_null]
+      - name: filed_date
+        data_tests: [not_null]
+      - name: fiscal_year
+      - name: recency
+        description: 1 for the latest 10-K, 2 for the one before.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [1, 2]
+                quote: false
+      - name: item_1a_length
+        description: Characters in Item 1A, risk factors.
+      - name: item_7_length
+        description: Characters in Item 7, management's discussion.
+
+  - name: filing_chunks
+    description: Items 1A and 7 of each filing, split at 2,000 characters with 200 of overlap, for the filings search.
+    columns:
+      - name: chunk_id
+        description: adsh, item and chunk index.
+        data_tests: [unique, not_null]
+      - name: ticker
+        data_tests: [not_null]
+      - name: cik
+      - name: adsh
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('filings')
+                field: adsh
+      - name: filed_date
+      - name: fiscal_year
+      - name: item
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [ITEM_1A, ITEM_7]
+      - name: item_length
+        description: The whole item's length in characters, before any cut.
+      - name: item_oversized
+        description: >-
+          The item is over filing_item_flag_chars (1,000,000): the listing's split most likely
+          swallowed the rest of the filing.
+      - name: item_truncated
+        description: The item is over filing_item_max_chars (1,500,000), and only its first 1,500,000 characters are split.
+      - name: chunk_index
+      - name: chunk_text
+        data_tests: [not_null]
+
+  # ---------------------------------------------------------------------------------------------
+  # Compliance (build plan, step 11). AML_ONLY on flag_id: only the AML officer and the transform
+  # service see rows. The AML schema's views read these.
+  # ---------------------------------------------------------------------------------------------
+
+  - name: aml_flags
+    description: Each suspicious-activity flag, latest version.
+    columns:
+      - name: flag_id
+        data_tests: [unique, not_null]
+      - name: account_number
+        config:
+          meta:
+            pii: ACCOUNT_NUMBER
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('accounts')
+                field: account_number
+      - name: household_id
+        data_tests: [not_null]
+      - name: pattern
+        data_tests: [not_null]
+      - name: detected_on
+        data_tests: [not_null]
+      - name: window_start
+        description: The first flagged transaction's date.
+      - name: window_end
+        description: The last flagged transaction's date.
+      - name: total_amount
+      - name: status
+        data_tests: [not_null]
+      - name: changed_on
+
+  - name: aml_flag_transactions
+    description: The transactions behind each flag, latest version.
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [flag_id, transaction_id]
+    columns:
+      - name: flag_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('aml_flags')
+                field: flag_id
+      - name: transaction_id
+        data_tests: [not_null]
+      - name: changed_on

@@ -23,9 +23,21 @@ vars:
   # The last business date PRICES_DAILY may record. The flow passes it on every run
   # (record_closes); with no value, nothing is recorded.
   through_date: null
+  # The firm-wide single-stock limit, in percent, for a household without an investment policy
+  # statement (README, Gold: Calculations).
+  concentration_limit_default_pct: 10
+  # True limits each AI model to a handful of rows, for review before the full run (Decision 6).
+  ai_sample: false
+  # Filing items (build plan, step 7). An item longer than the first is flagged: past it, the
+  # listing's split most likely swallowed the rest of the filing. Only the first max characters of
+  # an item are split into passages for search.
+  filing_item_flag_chars: 1000000
+  filing_item_max_chars: 1500000
 
 models:
   wealth:
+    # Tags marked columns and attaches row access policies on every build (macros/governance.sql).
+    +post-hook: "{{ apply_governance() }}"
     +persist_docs:
       relation: true
       columns: true
@@ -37,8 +49,11 @@ models:
       +materialized: table
     gold:
       +schema: gold
+      +materialized: table
     aml:
       +schema: aml
+      +materialized: view
+      +secure: true
     ai:
       +schema: ai
 

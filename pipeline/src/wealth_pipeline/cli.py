@@ -286,6 +286,21 @@ def cmd_calls(settings: Settings, args: argparse.Namespace) -> int:
     return _write_with_model(settings, args, calls.write_for_date, "call transcripts", args.max_calls)
 
 
+def cmd_catch_up(settings: Settings, args: argparse.Namespace) -> int:
+    """Runs the catch_up flow: loads every pending date, then builds silver, gold and AML."""
+    from wealth_pipeline.batch_lock import BatchBusy, PrefectServerUnavailable
+    from wealth_pipeline.flows.daily import catch_up
+
+    try:
+        done = catch_up(through=args.through, build=not args.no_build)
+    except (PrefectServerUnavailable, BatchBusy) as error:
+        print(error, file=sys.stderr)
+        return 3
+    loaded = f"Loaded {len(done)} dates" + (f", {done[0]} to {done[-1]}" if done else ": none were pending")
+    print(loaded + ("." if args.no_build else ", then built silver, gold and AML."))
+    return 0
+
+
 def cmd_serve(settings: Settings, args: argparse.Namespace) -> int:
     from wealth_pipeline import serve
 
@@ -335,6 +350,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--notes", action="store_true", help="also write notes, emails and call transcripts, if NOTES_MODEL is set (AI)"
     )
     run.set_defaults(run=_locked(cmd_run_dates))
+
+    catch = commands.add_parser(
+        "catch-up",
+        help="bring the project up to date before using it: load pending dates, then build (Yahoo, Snowflake, AI, Prefect)",
+    )
+    catch.add_argument("--through", type=_date, help="last date; the demo's today by default")
+    catch.add_argument("--no-build", action="store_true", help="load the dates only; skip the dbt build")
+    catch.set_defaults(run=cmd_catch_up)
 
     pending = commands.add_parser("pending", help="list the dates catch_up would run (Snowflake, read-only)")
     pending.add_argument("--through", type=_date, help="last date; the demo's today by default")

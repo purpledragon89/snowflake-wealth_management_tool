@@ -1,0 +1,160 @@
+# Staging views over bronze (README, Silver). A column's config.meta.pii is the PII tag value dbt sets
+# on it (build plan, step 6). Every cleaned column is tested: not_null where the source always
+# sends it, cleaned_when_sent where it may leave it out.
+version: 2
+models:
+- name: stg_custodian__accounts
+  description: Custodian accounts, one row per account per file, cleaned (spec, 5).
+  columns:
+  - name: account_number
+    config:
+      meta:
+        pii: ACCOUNT_NUMBER
+    data_tests:
+    - not_null
+  - name: custodian_id
+    data_tests:
+    - not_null
+  - name: household_id
+    data_tests:
+    - not_null
+  - name: client_id
+  - name: account_type
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values:
+          - TAXABLE
+          - IRA
+          - ROTH_IRA
+          - JOINT
+          - TRUST
+  - name: opened_on
+    data_tests:
+    - not_null
+  - name: model_portfolio
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values:
+          - CONSERVATIVE
+          - MODERATE
+          - MODERATE_GROWTH
+          - GROWTH
+          - AGGRESSIVE
+  - name: status
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values:
+          - open
+          - closed
+  - name: updated_at
+    data_tests:
+    - not_null
+  - name: _business_date
+    data_tests:
+    - not_null
+  - name: _file_version
+    data_tests:
+    - not_null
+- name: stg_custodian__positions
+  description: Custodian positions, one row per holding per business date and file version, cleaned (spec, 6).
+  columns:
+  - name: business_date
+    data_tests:
+    - not_null
+  - name: account_number
+    config:
+      meta:
+        pii: ACCOUNT_NUMBER
+    data_tests:
+    - not_null
+  - name: ticker
+    data_tests:
+    - not_null
+  - name: quantity
+    data_tests:
+    - not_null
+  - name: cost_basis_total
+    data_tests:
+    - not_null
+  - name: market_value
+    data_tests:
+    - not_null
+  - name: _business_date
+    data_tests:
+    - not_null
+  - name: _file_version
+    data_tests:
+    - not_null
+- name: stg_custodian__transactions
+  description: Custodian transactions, one row per transaction per file, cleaned (spec, 7).
+  columns:
+  - name: transaction_id
+    data_tests:
+    - not_null
+  - name: business_date
+    data_tests:
+    - not_null
+  - name: account_number
+    config:
+      meta:
+        pii: ACCOUNT_NUMBER
+    data_tests:
+    - not_null
+  - name: type
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values:
+          - BUY
+          - SELL
+          - DIVIDEND
+          - INTEREST
+          - DEPOSIT
+          - WITHDRAWAL
+          - FEE
+  - name: ticker
+    data_tests:
+    - cleaned_when_sent:
+        arguments:
+          bronze_table: custodian_transactions
+          sent: b.ticker
+  - name: quantity
+    data_tests:
+    - cleaned_when_sent:
+        arguments:
+          bronze_table: custodian_transactions
+          sent: b.quantity
+  - name: price
+    data_tests:
+    - cleaned_when_sent:
+        arguments:
+          bronze_table: custodian_transactions
+          sent: b.price
+  - name: amount
+    data_tests:
+    - not_null
+  - name: method
+    data_tests:
+    - accepted_values:
+        arguments:
+          values:
+          - ACH
+          - WIRE
+          - CHECK
+          - MONEY_ORDER
+  - name: traded_at
+    data_tests:
+    - not_null
+  - name: _business_date
+    data_tests:
+    - not_null
+  - name: _file_version
+    data_tests:
+    - not_null

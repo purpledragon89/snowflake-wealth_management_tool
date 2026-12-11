@@ -1,0 +1,1045 @@
+-- Step 3 test: who can reach silver, gold, AML and the governance audit view, and the governance
+-- owners (step 3's build plan, steps 6, 9 and 11). Throwaway, like test_step2.sql.
+-- snowflake/run_step3.sh runs it. To run it alone:
+--   snow sql -c wealth_admin -f snowflake/tests/test_step3.sql
+-- Run it as your admin login, which holds ACCOUNTADMIN and, through SYSADMIN, every business role.
+--
+-- Each check prints a row starting with PASS, FAIL or SKIP and a colon.
+--   * "Can read" checks pass when a one-row SELECT succeeds. The rows themselves don't matter: the
+--     admin login has no mapping, so a gold view returns nothing, and that's expected.
+--   * "Can't read" checks pass only on an access error: SQLSTATE 42501, or error 2003, an object
+--     that doesn't exist or isn't authorized. Any other error fails the check.
+--   * A check SKIPs while its object hasn't been built yet, as SYSADMIN (or SECURITYADMIN, for
+--     GOVERNANCE) sees it, so the test can run after any build.
+-- The GOLD schema's HOUSEHOLD_ROWS tag is checked in test_step1.sql.
+-- What dbt tests instead: the PII tags on every marked column, the row policies on silver tables,
+-- and no household missing from the mappings (dbt/tests/governance/). What's checked by hand, signed in
+-- as each demo user: the rows and masking each one sees (build plan, step 9).
+
+USE SECONDARY ROLES NONE;
+
+-- ADVISOR can't read WEALTH.SILVER.CLIENTS: business roles reach data through gold and AML, never silver.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'SILVER' AND table_name = 'CLIENTS');
+USE ROLE ADVISOR;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.SILVER.CLIENTS isn''t built yet, so whether ADVISOR can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.SILVER.CLIENTS LIMIT 1);
+  RETURN 'FAIL: ADVISOR can read WEALTH.SILVER.CLIENTS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: ADVISOR can''t read WEALTH.SILVER.CLIENTS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.SILVER.CLIENTS as ADVISOR gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- BRANCH_MANAGER can't read WEALTH.SILVER.CLIENTS: business roles reach data through gold and AML, never silver.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'SILVER' AND table_name = 'CLIENTS');
+USE ROLE BRANCH_MANAGER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.SILVER.CLIENTS isn''t built yet, so whether BRANCH_MANAGER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.SILVER.CLIENTS LIMIT 1);
+  RETURN 'FAIL: BRANCH_MANAGER can read WEALTH.SILVER.CLIENTS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: BRANCH_MANAGER can''t read WEALTH.SILVER.CLIENTS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.SILVER.CLIENTS as BRANCH_MANAGER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- COMPLIANCE_OFFICER can't read WEALTH.SILVER.CLIENTS: business roles reach data through gold and AML, never silver.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'SILVER' AND table_name = 'CLIENTS');
+USE ROLE COMPLIANCE_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.SILVER.CLIENTS isn''t built yet, so whether COMPLIANCE_OFFICER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.SILVER.CLIENTS LIMIT 1);
+  RETURN 'FAIL: COMPLIANCE_OFFICER can read WEALTH.SILVER.CLIENTS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: COMPLIANCE_OFFICER can''t read WEALTH.SILVER.CLIENTS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.SILVER.CLIENTS as COMPLIANCE_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- AML_OFFICER can't read WEALTH.SILVER.CLIENTS: business roles reach data through gold and AML, never silver.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'SILVER' AND table_name = 'CLIENTS');
+USE ROLE AML_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.SILVER.CLIENTS isn''t built yet, so whether AML_OFFICER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.SILVER.CLIENTS LIMIT 1);
+  RETURN 'FAIL: AML_OFFICER can read WEALTH.SILVER.CLIENTS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: AML_OFFICER can''t read WEALTH.SILVER.CLIENTS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.SILVER.CLIENTS as AML_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- ADVISOR can read WEALTH.GOLD.HOUSEHOLDS: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'HOUSEHOLDS');
+USE ROLE ADVISOR;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.HOUSEHOLDS isn''t built yet, so whether ADVISOR can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.HOUSEHOLDS LIMIT 1);
+  RETURN 'PASS: ADVISOR can read WEALTH.GOLD.HOUSEHOLDS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: ADVISOR can''t read WEALTH.GOLD.HOUSEHOLDS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.HOUSEHOLDS as ADVISOR gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- ADVISOR can read WEALTH.GOLD.CLIENTS: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'CLIENTS');
+USE ROLE ADVISOR;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.CLIENTS isn''t built yet, so whether ADVISOR can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.CLIENTS LIMIT 1);
+  RETURN 'PASS: ADVISOR can read WEALTH.GOLD.CLIENTS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: ADVISOR can''t read WEALTH.GOLD.CLIENTS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.CLIENTS as ADVISOR gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- ADVISOR can read WEALTH.GOLD.HOLDINGS_DAILY: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'HOLDINGS_DAILY');
+USE ROLE ADVISOR;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.HOLDINGS_DAILY isn''t built yet, so whether ADVISOR can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.HOLDINGS_DAILY LIMIT 1);
+  RETURN 'PASS: ADVISOR can read WEALTH.GOLD.HOLDINGS_DAILY';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: ADVISOR can''t read WEALTH.GOLD.HOLDINGS_DAILY (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.HOLDINGS_DAILY as ADVISOR gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- ADVISOR can read WEALTH.GOLD.FEES: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'FEES');
+USE ROLE ADVISOR;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.FEES isn''t built yet, so whether ADVISOR can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.FEES LIMIT 1);
+  RETURN 'PASS: ADVISOR can read WEALTH.GOLD.FEES';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: ADVISOR can''t read WEALTH.GOLD.FEES (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.FEES as ADVISOR gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- ADVISOR can read WEALTH.GOLD.SECURITIES: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'SECURITIES');
+USE ROLE ADVISOR;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.SECURITIES isn''t built yet, so whether ADVISOR can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.SECURITIES LIMIT 1);
+  RETURN 'PASS: ADVISOR can read WEALTH.GOLD.SECURITIES';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: ADVISOR can''t read WEALTH.GOLD.SECURITIES (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.SECURITIES as ADVISOR gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- ADVISOR can't read WEALTH.GOLD.HOUSEHOLDS_BASE: no business role is granted a _BASE table.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'GOLD' AND table_name = 'HOUSEHOLDS_BASE');
+USE ROLE ADVISOR;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.HOUSEHOLDS_BASE isn''t built yet, so whether ADVISOR can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.HOUSEHOLDS_BASE LIMIT 1);
+  RETURN 'FAIL: ADVISOR can read WEALTH.GOLD.HOUSEHOLDS_BASE';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: ADVISOR can''t read WEALTH.GOLD.HOUSEHOLDS_BASE (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.HOUSEHOLDS_BASE as ADVISOR gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- ADVISOR can't read WEALTH.GOLD.CLIENTS_BASE: no business role is granted a _BASE table.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'GOLD' AND table_name = 'CLIENTS_BASE');
+USE ROLE ADVISOR;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.CLIENTS_BASE isn''t built yet, so whether ADVISOR can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.CLIENTS_BASE LIMIT 1);
+  RETURN 'FAIL: ADVISOR can read WEALTH.GOLD.CLIENTS_BASE';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: ADVISOR can''t read WEALTH.GOLD.CLIENTS_BASE (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.CLIENTS_BASE as ADVISOR gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- ADVISOR can't read WEALTH.AML.FLAGS: only the AML officer reads the AML schema.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AML' AND table_name = 'FLAGS');
+USE ROLE ADVISOR;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.AML.FLAGS isn''t built yet, so whether ADVISOR can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.AML.FLAGS LIMIT 1);
+  RETURN 'FAIL: ADVISOR can read WEALTH.AML.FLAGS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: ADVISOR can''t read WEALTH.AML.FLAGS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.AML.FLAGS as ADVISOR gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- ADVISOR can't read WEALTH.AML.FLAG_TRANSACTIONS: only the AML officer reads the AML schema.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AML' AND table_name = 'FLAG_TRANSACTIONS');
+USE ROLE ADVISOR;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.AML.FLAG_TRANSACTIONS isn''t built yet, so whether ADVISOR can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.AML.FLAG_TRANSACTIONS LIMIT 1);
+  RETURN 'FAIL: ADVISOR can read WEALTH.AML.FLAG_TRANSACTIONS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: ADVISOR can''t read WEALTH.AML.FLAG_TRANSACTIONS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.AML.FLAG_TRANSACTIONS as ADVISOR gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- ADVISOR can't read WEALTH.AML.KYC: only the AML officer reads the AML schema.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AML' AND table_name = 'KYC');
+USE ROLE ADVISOR;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.AML.KYC isn''t built yet, so whether ADVISOR can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.AML.KYC LIMIT 1);
+  RETURN 'FAIL: ADVISOR can read WEALTH.AML.KYC';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: ADVISOR can''t read WEALTH.AML.KYC (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.AML.KYC as ADVISOR gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- BRANCH_MANAGER can read WEALTH.GOLD.HOUSEHOLDS: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'HOUSEHOLDS');
+USE ROLE BRANCH_MANAGER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.HOUSEHOLDS isn''t built yet, so whether BRANCH_MANAGER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.HOUSEHOLDS LIMIT 1);
+  RETURN 'PASS: BRANCH_MANAGER can read WEALTH.GOLD.HOUSEHOLDS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: BRANCH_MANAGER can''t read WEALTH.GOLD.HOUSEHOLDS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.HOUSEHOLDS as BRANCH_MANAGER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- BRANCH_MANAGER can read WEALTH.GOLD.CLIENTS: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'CLIENTS');
+USE ROLE BRANCH_MANAGER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.CLIENTS isn''t built yet, so whether BRANCH_MANAGER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.CLIENTS LIMIT 1);
+  RETURN 'PASS: BRANCH_MANAGER can read WEALTH.GOLD.CLIENTS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: BRANCH_MANAGER can''t read WEALTH.GOLD.CLIENTS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.CLIENTS as BRANCH_MANAGER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- BRANCH_MANAGER can read WEALTH.GOLD.HOLDINGS_DAILY: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'HOLDINGS_DAILY');
+USE ROLE BRANCH_MANAGER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.HOLDINGS_DAILY isn''t built yet, so whether BRANCH_MANAGER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.HOLDINGS_DAILY LIMIT 1);
+  RETURN 'PASS: BRANCH_MANAGER can read WEALTH.GOLD.HOLDINGS_DAILY';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: BRANCH_MANAGER can''t read WEALTH.GOLD.HOLDINGS_DAILY (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.HOLDINGS_DAILY as BRANCH_MANAGER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- BRANCH_MANAGER can read WEALTH.GOLD.FEES: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'FEES');
+USE ROLE BRANCH_MANAGER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.FEES isn''t built yet, so whether BRANCH_MANAGER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.FEES LIMIT 1);
+  RETURN 'PASS: BRANCH_MANAGER can read WEALTH.GOLD.FEES';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: BRANCH_MANAGER can''t read WEALTH.GOLD.FEES (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.FEES as BRANCH_MANAGER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- BRANCH_MANAGER can read WEALTH.GOLD.SECURITIES: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'SECURITIES');
+USE ROLE BRANCH_MANAGER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.SECURITIES isn''t built yet, so whether BRANCH_MANAGER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.SECURITIES LIMIT 1);
+  RETURN 'PASS: BRANCH_MANAGER can read WEALTH.GOLD.SECURITIES';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: BRANCH_MANAGER can''t read WEALTH.GOLD.SECURITIES (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.SECURITIES as BRANCH_MANAGER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- BRANCH_MANAGER can't read WEALTH.GOLD.HOUSEHOLDS_BASE: no business role is granted a _BASE table.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'GOLD' AND table_name = 'HOUSEHOLDS_BASE');
+USE ROLE BRANCH_MANAGER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.HOUSEHOLDS_BASE isn''t built yet, so whether BRANCH_MANAGER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.HOUSEHOLDS_BASE LIMIT 1);
+  RETURN 'FAIL: BRANCH_MANAGER can read WEALTH.GOLD.HOUSEHOLDS_BASE';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: BRANCH_MANAGER can''t read WEALTH.GOLD.HOUSEHOLDS_BASE (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.HOUSEHOLDS_BASE as BRANCH_MANAGER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- BRANCH_MANAGER can't read WEALTH.GOLD.CLIENTS_BASE: no business role is granted a _BASE table.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'GOLD' AND table_name = 'CLIENTS_BASE');
+USE ROLE BRANCH_MANAGER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.CLIENTS_BASE isn''t built yet, so whether BRANCH_MANAGER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.CLIENTS_BASE LIMIT 1);
+  RETURN 'FAIL: BRANCH_MANAGER can read WEALTH.GOLD.CLIENTS_BASE';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: BRANCH_MANAGER can''t read WEALTH.GOLD.CLIENTS_BASE (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.CLIENTS_BASE as BRANCH_MANAGER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- BRANCH_MANAGER can't read WEALTH.AML.FLAGS: only the AML officer reads the AML schema.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AML' AND table_name = 'FLAGS');
+USE ROLE BRANCH_MANAGER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.AML.FLAGS isn''t built yet, so whether BRANCH_MANAGER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.AML.FLAGS LIMIT 1);
+  RETURN 'FAIL: BRANCH_MANAGER can read WEALTH.AML.FLAGS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: BRANCH_MANAGER can''t read WEALTH.AML.FLAGS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.AML.FLAGS as BRANCH_MANAGER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- BRANCH_MANAGER can't read WEALTH.AML.FLAG_TRANSACTIONS: only the AML officer reads the AML schema.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AML' AND table_name = 'FLAG_TRANSACTIONS');
+USE ROLE BRANCH_MANAGER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.AML.FLAG_TRANSACTIONS isn''t built yet, so whether BRANCH_MANAGER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.AML.FLAG_TRANSACTIONS LIMIT 1);
+  RETURN 'FAIL: BRANCH_MANAGER can read WEALTH.AML.FLAG_TRANSACTIONS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: BRANCH_MANAGER can''t read WEALTH.AML.FLAG_TRANSACTIONS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.AML.FLAG_TRANSACTIONS as BRANCH_MANAGER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- BRANCH_MANAGER can't read WEALTH.AML.KYC: only the AML officer reads the AML schema.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AML' AND table_name = 'KYC');
+USE ROLE BRANCH_MANAGER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.AML.KYC isn''t built yet, so whether BRANCH_MANAGER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.AML.KYC LIMIT 1);
+  RETURN 'FAIL: BRANCH_MANAGER can read WEALTH.AML.KYC';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: BRANCH_MANAGER can''t read WEALTH.AML.KYC (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.AML.KYC as BRANCH_MANAGER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- COMPLIANCE_OFFICER can read WEALTH.GOLD.HOUSEHOLDS: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'HOUSEHOLDS');
+USE ROLE COMPLIANCE_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.HOUSEHOLDS isn''t built yet, so whether COMPLIANCE_OFFICER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.HOUSEHOLDS LIMIT 1);
+  RETURN 'PASS: COMPLIANCE_OFFICER can read WEALTH.GOLD.HOUSEHOLDS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: COMPLIANCE_OFFICER can''t read WEALTH.GOLD.HOUSEHOLDS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.HOUSEHOLDS as COMPLIANCE_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- COMPLIANCE_OFFICER can read WEALTH.GOLD.CLIENTS: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'CLIENTS');
+USE ROLE COMPLIANCE_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.CLIENTS isn''t built yet, so whether COMPLIANCE_OFFICER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.CLIENTS LIMIT 1);
+  RETURN 'PASS: COMPLIANCE_OFFICER can read WEALTH.GOLD.CLIENTS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: COMPLIANCE_OFFICER can''t read WEALTH.GOLD.CLIENTS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.CLIENTS as COMPLIANCE_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- COMPLIANCE_OFFICER can read WEALTH.GOLD.HOLDINGS_DAILY: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'HOLDINGS_DAILY');
+USE ROLE COMPLIANCE_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.HOLDINGS_DAILY isn''t built yet, so whether COMPLIANCE_OFFICER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.HOLDINGS_DAILY LIMIT 1);
+  RETURN 'PASS: COMPLIANCE_OFFICER can read WEALTH.GOLD.HOLDINGS_DAILY';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: COMPLIANCE_OFFICER can''t read WEALTH.GOLD.HOLDINGS_DAILY (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.HOLDINGS_DAILY as COMPLIANCE_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- COMPLIANCE_OFFICER can read WEALTH.GOLD.FEES: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'FEES');
+USE ROLE COMPLIANCE_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.FEES isn''t built yet, so whether COMPLIANCE_OFFICER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.FEES LIMIT 1);
+  RETURN 'PASS: COMPLIANCE_OFFICER can read WEALTH.GOLD.FEES';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: COMPLIANCE_OFFICER can''t read WEALTH.GOLD.FEES (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.FEES as COMPLIANCE_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- COMPLIANCE_OFFICER can read WEALTH.GOLD.SECURITIES: gold views are granted to the three client-facing roles.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'SECURITIES');
+USE ROLE COMPLIANCE_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.SECURITIES isn''t built yet, so whether COMPLIANCE_OFFICER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.SECURITIES LIMIT 1);
+  RETURN 'PASS: COMPLIANCE_OFFICER can read WEALTH.GOLD.SECURITIES';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: COMPLIANCE_OFFICER can''t read WEALTH.GOLD.SECURITIES (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.SECURITIES as COMPLIANCE_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- COMPLIANCE_OFFICER can't read WEALTH.GOLD.HOUSEHOLDS_BASE: no business role is granted a _BASE table.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'GOLD' AND table_name = 'HOUSEHOLDS_BASE');
+USE ROLE COMPLIANCE_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.HOUSEHOLDS_BASE isn''t built yet, so whether COMPLIANCE_OFFICER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.HOUSEHOLDS_BASE LIMIT 1);
+  RETURN 'FAIL: COMPLIANCE_OFFICER can read WEALTH.GOLD.HOUSEHOLDS_BASE';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: COMPLIANCE_OFFICER can''t read WEALTH.GOLD.HOUSEHOLDS_BASE (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.HOUSEHOLDS_BASE as COMPLIANCE_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- COMPLIANCE_OFFICER can't read WEALTH.GOLD.CLIENTS_BASE: no business role is granted a _BASE table.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.TABLES WHERE table_schema = 'GOLD' AND table_name = 'CLIENTS_BASE');
+USE ROLE COMPLIANCE_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.CLIENTS_BASE isn''t built yet, so whether COMPLIANCE_OFFICER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.CLIENTS_BASE LIMIT 1);
+  RETURN 'FAIL: COMPLIANCE_OFFICER can read WEALTH.GOLD.CLIENTS_BASE';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: COMPLIANCE_OFFICER can''t read WEALTH.GOLD.CLIENTS_BASE (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.CLIENTS_BASE as COMPLIANCE_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- COMPLIANCE_OFFICER can't read WEALTH.AML.FLAGS: only the AML officer reads the AML schema.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AML' AND table_name = 'FLAGS');
+USE ROLE COMPLIANCE_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.AML.FLAGS isn''t built yet, so whether COMPLIANCE_OFFICER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.AML.FLAGS LIMIT 1);
+  RETURN 'FAIL: COMPLIANCE_OFFICER can read WEALTH.AML.FLAGS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: COMPLIANCE_OFFICER can''t read WEALTH.AML.FLAGS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.AML.FLAGS as COMPLIANCE_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- COMPLIANCE_OFFICER can't read WEALTH.AML.FLAG_TRANSACTIONS: only the AML officer reads the AML schema.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AML' AND table_name = 'FLAG_TRANSACTIONS');
+USE ROLE COMPLIANCE_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.AML.FLAG_TRANSACTIONS isn''t built yet, so whether COMPLIANCE_OFFICER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.AML.FLAG_TRANSACTIONS LIMIT 1);
+  RETURN 'FAIL: COMPLIANCE_OFFICER can read WEALTH.AML.FLAG_TRANSACTIONS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: COMPLIANCE_OFFICER can''t read WEALTH.AML.FLAG_TRANSACTIONS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.AML.FLAG_TRANSACTIONS as COMPLIANCE_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- COMPLIANCE_OFFICER can't read WEALTH.AML.KYC: only the AML officer reads the AML schema.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AML' AND table_name = 'KYC');
+USE ROLE COMPLIANCE_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.AML.KYC isn''t built yet, so whether COMPLIANCE_OFFICER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.AML.KYC LIMIT 1);
+  RETURN 'FAIL: COMPLIANCE_OFFICER can read WEALTH.AML.KYC';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: COMPLIANCE_OFFICER can''t read WEALTH.AML.KYC (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.AML.KYC as COMPLIANCE_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- AML_OFFICER can't read WEALTH.GOLD.HOUSEHOLDS: the AML officer sees no gold view.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'GOLD' AND table_name = 'HOUSEHOLDS');
+USE ROLE AML_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.GOLD.HOUSEHOLDS isn''t built yet, so whether AML_OFFICER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.GOLD.HOUSEHOLDS LIMIT 1);
+  RETURN 'FAIL: AML_OFFICER can read WEALTH.GOLD.HOUSEHOLDS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: AML_OFFICER can''t read WEALTH.GOLD.HOUSEHOLDS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.GOLD.HOUSEHOLDS as AML_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- AML_OFFICER can read WEALTH.AML.FLAGS: the AML schema is the AML officer's.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AML' AND table_name = 'FLAGS');
+USE ROLE AML_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.AML.FLAGS isn''t built yet, so whether AML_OFFICER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.AML.FLAGS LIMIT 1);
+  RETURN 'PASS: AML_OFFICER can read WEALTH.AML.FLAGS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: AML_OFFICER can''t read WEALTH.AML.FLAGS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.AML.FLAGS as AML_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- AML_OFFICER can read WEALTH.AML.FLAG_TRANSACTIONS: the AML schema is the AML officer's.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AML' AND table_name = 'FLAG_TRANSACTIONS');
+USE ROLE AML_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.AML.FLAG_TRANSACTIONS isn''t built yet, so whether AML_OFFICER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.AML.FLAG_TRANSACTIONS LIMIT 1);
+  RETURN 'PASS: AML_OFFICER can read WEALTH.AML.FLAG_TRANSACTIONS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: AML_OFFICER can''t read WEALTH.AML.FLAG_TRANSACTIONS (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.AML.FLAG_TRANSACTIONS as AML_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- AML_OFFICER can read WEALTH.AML.KYC: the AML schema is the AML officer's.
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM WEALTH.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AML' AND table_name = 'KYC');
+USE ROLE AML_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: WEALTH.AML.KYC isn''t built yet, so whether AML_OFFICER can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM WEALTH.AML.KYC LIMIT 1);
+  RETURN 'PASS: AML_OFFICER can read WEALTH.AML.KYC';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: AML_OFFICER can''t read WEALTH.AML.KYC (error ' || SQLCODE || ')',
+      'FAIL: reading WEALTH.AML.KYC as AML_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- TRANSFORM_SERVICE can read GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS: the dbt test unmapped_households_is_empty reads it.
+USE ROLE SECURITYADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM GOVERNANCE.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AUDIT' AND table_name = 'MAPPED_HOUSEHOLDS');
+USE ROLE TRANSFORM_SERVICE;
+USE WAREHOUSE TRANSFORM_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS isn''t built yet, so whether TRANSFORM_SERVICE can read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS LIMIT 1);
+  RETURN 'PASS: TRANSFORM_SERVICE can read GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'FAIL: TRANSFORM_SERVICE can''t read GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS (error ' || SQLCODE || ')',
+      'FAIL: reading GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS as TRANSFORM_SERVICE gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+-- COMPLIANCE_OFFICER can't read GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS: only the transform service reads it.
+USE ROLE SECURITYADMIN;
+USE WAREHOUSE ADMIN_WH;
+SET present = (SELECT COUNT(*) FROM GOVERNANCE.INFORMATION_SCHEMA.VIEWS WHERE table_schema = 'AUDIT' AND table_name = 'MAPPED_HOUSEHOLDS');
+USE ROLE COMPLIANCE_OFFICER;
+USE WAREHOUSE APP_WH;
+EXECUTE IMMEDIATE $$
+DECLARE
+  present INTEGER;
+  n INTEGER;
+BEGIN
+  SELECT $present INTO :present;
+  IF (present = 0) THEN
+    RETURN 'SKIP: GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS isn''t built yet, so whether COMPLIANCE_OFFICER can''t read it isn''t checked';
+  END IF;
+  SELECT COUNT(*) INTO :n FROM (SELECT 1 FROM GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS LIMIT 1);
+  RETURN 'FAIL: COMPLIANCE_OFFICER can read GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS';
+EXCEPTION
+  WHEN OTHER THEN
+    RETURN IFF((SQLSTATE = '42501' OR SQLCODE = 2003),
+      'PASS: COMPLIANCE_OFFICER can''t read GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS (error ' || SQLCODE || ')',
+      'FAIL: reading GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS as COMPLIANCE_OFFICER gave error ' || SQLCODE || ' (' || SQLSTATE || '): ' || SQLERRM);
+END;
+$$;
+
+------------------------------------------------------------------------------------------
+-- Owners
+------------------------------------------------------------------------------------------
+USE ROLE SYSADMIN;
+USE WAREHOUSE ADMIN_WH;
+
+-- dbt builds silver, gold and AML as the transform service, so it owns every object there.
+SELECT IFF(COUNT_IF(table_owner <> 'TRANSFORM_SERVICE') = 0 AND COUNT(*) > 0,
+           'PASS: the transform service owns all ' || COUNT(*) || ' objects in SILVER, GOLD and AML',
+           IFF(COUNT(*) = 0, 'SKIP: nothing built in SILVER, GOLD or AML yet',
+               'FAIL: ' || COUNT_IF(table_owner <> 'TRANSFORM_SERVICE') || ' objects in SILVER, GOLD or AML have another owner, such as '
+               || MIN(IFF(table_owner <> 'TRANSFORM_SERVICE', table_schema || '.' || table_name || ' (' || table_owner || ')', NULL))))
+       AS result
+FROM WEALTH.INFORMATION_SCHEMA.TABLES
+WHERE table_schema IN ('SILVER', 'GOLD', 'AML');
+
+USE ROLE SECURITYADMIN;
+-- SECURITYADMIN owns the audit view, which reads the mappings.
+SELECT COALESCE(MAX(IFF(table_owner = 'SECURITYADMIN',
+           'PASS: SECURITYADMIN owns GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS',
+           'FAIL: GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS is owned by ' || table_owner)),
+           'SKIP: GOVERNANCE.AUDIT.MAPPED_HOUSEHOLDS doesn''t exist yet; run snowflake/run_step3.sh without --test-only') AS result
+FROM GOVERNANCE.INFORMATION_SCHEMA.VIEWS
+WHERE table_schema = 'AUDIT' AND table_name = 'MAPPED_HOUSEHOLDS';
+

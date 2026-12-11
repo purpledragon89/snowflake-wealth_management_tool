@@ -1,0 +1,60 @@
+# Staging views over bronze (README, Silver). A column's config.meta.pii is the PII tag value dbt sets
+# on it (build plan, step 6). Every cleaned column is tested: not_null where the source always
+# sends it, cleaned_when_sent where it may leave it out.
+version: 2
+models:
+- name: stg_compliance__flags
+  description: Suspicious-activity flags, one row per flag per file, cleaned (spec, 11). Carries AML_ONLY through
+    its bronze table.
+  columns:
+  - name: flag_id
+    data_tests:
+    - not_null
+  - name: account_number
+    config:
+      meta:
+        pii: ACCOUNT_NUMBER
+    data_tests:
+    - not_null
+  - name: household_id
+    data_tests:
+    - not_null
+  - name: pattern
+    data_tests:
+    - not_null
+  - name: detected_on
+    data_tests:
+    - not_null
+  - name: window_start
+    data_tests:
+    - not_null
+  - name: window_end
+    data_tests:
+    - not_null
+  - name: total_amount
+    data_tests:
+    - not_null
+  - name: status
+    data_tests:
+    - not_null
+  - name: _business_date
+    data_tests:
+    - not_null
+  - name: _file_version
+    data_tests:
+    - not_null
+- name: stg_compliance__flag_transactions
+  description: The transactions behind each flag, one row per pair per file (spec, 11).
+  columns:
+  - name: flag_id
+    data_tests:
+    - not_null
+  - name: transaction_id
+    data_tests:
+    - not_null
+  - name: _business_date
+    data_tests:
+    - not_null
+  - name: _file_version
+    data_tests:
+    - not_null

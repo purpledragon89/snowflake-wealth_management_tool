@@ -6,7 +6,7 @@ from datetime import date
 import pytest
 
 from wealth_pipeline.config import Settings
-from wealth_pipeline.universe import COLUMNS, UniverseFileError, read_universe
+from wealth_pipeline.universe import COLUMNS, SECTORS, UniverseFileError, read_universe
 
 
 @pytest.fixture(scope="module")
@@ -24,6 +24,22 @@ def test_the_universe_is_97_companies_and_4_etfs(universe):
 def test_the_etfs_cover_each_asset_class(universe):
     etfs = {security.ticker: security.asset_class for security in universe if security.security_type == "ETF"}
     assert etfs == {"SPY": "US_EQUITY", "QQQ": "US_EQUITY", "EFA": "INTL_EQUITY", "AGG": "BOND"}
+
+
+def test_every_company_has_a_gics_sector_and_no_etf_does(universe):
+    sectors = Counter(security.sector for security in universe if security.security_type == "EQUITY")
+    assert set(sectors) <= SECTORS and sum(sectors.values()) == 97
+    assert all(security.sector is None for security in universe if security.security_type == "ETF")
+
+
+def test_the_sector_counts_are_the_ones_reviewed(universe):
+    # Prepared 2026-12-10 from Wikipedia's S&P 500 article, revision 1373104626, matched by CIK.
+    sectors = Counter(security.sector for security in universe if security.sector)
+    assert sectors == {
+        "Information Technology": 26, "Health Care": 17, "Industrials": 12, "Consumer Staples": 9,
+        "Financials": 9, "Communication Services": 8, "Consumer Discretionary": 8, "Real Estate": 3,
+        "Utilities": 3, "Energy": 1, "Materials": 1,
+    }
 
 
 def test_every_row_is_as_of_the_demos_first_day(universe):
@@ -77,8 +93,8 @@ def write(tmp_path, *rows):
     return path
 
 
-GOOD = "AAPL,0000320193,Apple Inc.,EQUITY,US_EQUITY,,S&P 100,2026-09-09"
-GOOD_ETF = "SPY,,SPDR S&P 500 ETF Trust,ETF,US_EQUITY,,Benchmark,2026-09-09"
+GOOD = "AAPL,0000320193,Apple Inc.,EQUITY,US_EQUITY,Information Technology,,S&P 100,2026-09-09"
+GOOD_ETF = "SPY,,SPDR S&P 500 ETF Trust,ETF,US_EQUITY,,,Benchmark,2026-09-09"
 
 
 def test_a_good_file_reads(tmp_path):
@@ -89,15 +105,18 @@ def test_a_good_file_reads(tmp_path):
 @pytest.mark.parametrize(
     ("row", "message"),
     [
-        ("BRK.B,0001067983,Berkshire,EQUITY,US_EQUITY,,S&P 100,2026-09-09", "isn't a ticker"),
-        ("aapl,0000320193,Apple Inc.,EQUITY,US_EQUITY,,S&P 100,2026-09-09", "isn't a ticker"),
-        ("AAPL,320193,Apple Inc.,EQUITY,US_EQUITY,,S&P 100,2026-09-09", "ten digits"),
-        ("AAPL,,Apple Inc.,EQUITY,US_EQUITY,,S&P 100,2026-09-09", "ten digits"),
-        ("SPY,0000884394,SPDR,ETF,US_EQUITY,,Benchmark,2026-09-09", "no CIK"),
-        ("AAPL,0000320193,Apple Inc.,STOCK,US_EQUITY,,S&P 100,2026-09-09", "security type"),
-        ("AAPL,0000320193,Apple Inc.,EQUITY,EQUITY,,S&P 100,2026-09-09", "asset class"),
-        ("AAPL,0000320193,Apple Inc.,EQUITY,US_EQUITY,,S&P 100,09/09/2026", "isn't a date"),
-        ("AAPL,0000320193,Apple Inc.,EQUITY,US_EQUITY,,S&P 100", "columns"),
+        ("BRK.B,0001067983,Berkshire,EQUITY,US_EQUITY,Financials,,S&P 100,2026-09-09", "isn't a ticker"),
+        ("aapl,0000320193,Apple Inc.,EQUITY,US_EQUITY,Information Technology,,S&P 100,2026-09-09", "isn't a ticker"),
+        ("AAPL,320193,Apple Inc.,EQUITY,US_EQUITY,Information Technology,,S&P 100,2026-09-09", "ten digits"),
+        ("AAPL,,Apple Inc.,EQUITY,US_EQUITY,Information Technology,,S&P 100,2026-09-09", "ten digits"),
+        ("SPY,0000884394,SPDR,ETF,US_EQUITY,,,Benchmark,2026-09-09", "no CIK"),
+        ("AAPL,0000320193,Apple Inc.,STOCK,US_EQUITY,Information Technology,,S&P 100,2026-09-09", "security type"),
+        ("AAPL,0000320193,Apple Inc.,EQUITY,EQUITY,Information Technology,,S&P 100,2026-09-09", "asset class"),
+        ("AAPL,0000320193,Apple Inc.,EQUITY,US_EQUITY,Information Technology,,S&P 100,09/09/2026", "isn't a date"),
+        ("AAPL,0000320193,Apple Inc.,EQUITY,US_EQUITY,,,S&P 100,2026-09-09", "GICS sectors"),
+        ("AAPL,0000320193,Apple Inc.,EQUITY,US_EQUITY,Technology,,S&P 100,2026-09-09", "GICS sectors"),
+        ("SPY,,SPDR,ETF,US_EQUITY,Financials,,Benchmark,2026-09-09", "has none"),
+        ("AAPL,0000320193,Apple Inc.,EQUITY,US_EQUITY,Information Technology,,S&P 100", "columns"),
     ],
 )
 def test_a_bad_row_is_rejected(tmp_path, row, message):
@@ -108,6 +127,6 @@ def test_a_bad_row_is_rejected(tmp_path, row, message):
 def test_a_repeated_ticker_or_cik_is_rejected(tmp_path):
     with pytest.raises(UniverseFileError, match="ticker appears more than once"):
         read_universe(write(tmp_path, GOOD, GOOD))
-    twin = "GOOG,0000320193,Apple Inc.,EQUITY,US_EQUITY,,S&P 100,2026-09-09"
+    twin = "GOOG,0000320193,Apple Inc.,EQUITY,US_EQUITY,Information Technology,,S&P 100,2026-09-09"
     with pytest.raises(UniverseFileError, match="CIK appears more than once"):
         read_universe(write(tmp_path, GOOD, twin))

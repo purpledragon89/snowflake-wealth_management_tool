@@ -1,0 +1,36 @@
+# Staging views over the Marketplace's SEC filings (build plan, step 7). Public data: no PII.
+version: 2
+models:
+- name: stg_marketplace__filings
+  description: Each universe company's 10-Ks filed by DEMO_TODAY, one row per filing.
+  columns:
+  - name: adsh
+    description: The SEC accession number.
+    data_tests: [unique, not_null]
+  - name: ticker
+    data_tests: [not_null]
+  - name: cik
+    data_tests: [not_null]
+  - name: filed_date
+    data_tests: [not_null]
+  - name: form_type
+    data_tests:
+    - accepted_values:
+        arguments:
+          values: [10-K]
+- name: stg_marketplace__filing_items
+  description: Items 1A and 7 of each universe 10-K filed by DEMO_TODAY, the longest text where the listing has more than one.
+  data_tests:
+  - unique_combination:
+      arguments:
+        columns: [adsh, item]
+  columns:
+  - name: adsh
+    data_tests: [not_null]
+  - name: item
+    data_tests:
+    - accepted_values:
+        arguments:
+          values: [ITEM_1A, ITEM_7]
+  - name: item_text
+    data_tests: [not_null]

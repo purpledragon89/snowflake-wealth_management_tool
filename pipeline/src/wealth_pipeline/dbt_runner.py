@@ -24,6 +24,11 @@ log = logging.getLogger(__name__)
 # What record_closes builds and tests: the two market data staging views and PRICES_DAILY. The
 # singular tests on them run too, including the split test and the 40% test (design plan, Part C).
 RECORD_CLOSES = ("stg_yahoo__prices", "stg_yahoo__actions", "prices_daily")
+# Tests left out of record_closes. dbt also runs every test that touches a selected model, and
+# tests tagged after_load read PRICES_DAILY together with tables filled from the other sources,
+# which aren't loaded yet for the date. The end-of-run silver and gold build runs them (step 3's
+# build plan, step 4).
+RECORD_CLOSES_EXCLUDE = ("tag:after_load",)
 
 
 class DbtFailed(Exception):
@@ -82,12 +87,28 @@ def build_demo_today(settings: Settings) -> None:
     run(settings, ["build", "--select", "demo_today"])
 
 
+def build_warehouse(settings: Settings, through: date) -> None:
+    """Builds and tests everything after a load: silver with its AI enrichment, gold and AML.
+
+    Each model takes only what's new, so the AI models redact only the new notes and calls. Seeds
+    are left out: first_run loads them, and a seed whose columns change needs a full refresh by
+    hand. through_date lets PRICES_DAILY record every loaded date up to the catch-up's last.
+    """
+    run(settings, ["build", "--exclude", "resource_type:seed", "--vars", f"{{through_date: '{through.isoformat()}'}}"])
+
+
 def record_closes(settings: Settings, transform: SnowflakeConnection, business_date: date) -> int:
     """Builds and tests PRICES_DAILY through the date, then checks that the date was recorded.
 
     PRICES_DAILY skips an incomplete date silently, so the count check is what stops the flow.
     """
-    run(settings, ["build", "--select", *RECORD_CLOSES, "--vars", f"{{through_date: '{business_date.isoformat()}'}}"])
+    run(
+        settings,
+        [
+            "build", "--select", *RECORD_CLOSES, "--exclude", *RECORD_CLOSES_EXCLUDE,
+            "--vars", f"{{through_date: '{business_date.isoformat()}'}}",
+        ],
+    )
     expected = len(universe.tickers(settings.universe_file))
     rows = snowflake_io.query(
         transform,

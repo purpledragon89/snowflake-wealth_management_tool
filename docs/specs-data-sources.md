@@ -96,11 +96,12 @@ Transactions break down roughly as 11,000 dividends, 4,700 buys and sells, 1,600
 | `company_name` | text | |
 | `security_type` | text | `EQUITY` or `ETF` |
 | `asset_class` | text | `US_EQUITY`, `INTL_EQUITY`, `BOND` |
+| `sector` | text | A company's GICS sector, as Wikipedia's S&P 500 list published it at revision 1373104626, the same revision the replacements came from. Empty for an ETF. |
 | `share_class_note` | text | Set when a company has more than one listed class. Only one class is held. |
 | `source` | text | The published list the row came from |
 | `as_of` | date | The list's publication date |
 
-The four ETFs are SPY (US large companies), QQQ (Nasdaq 100), EFA (developed markets outside North America) and AGG (US investment-grade bonds). They play two parts. They're the benchmarks, and they also hold the bond and international slices of the model portfolios, because the 100 companies are all US stocks. ETFs file no 10-Ks, so an ETF holding has prices but no filing text.
+The four ETFs are SPY (US large companies), QQQ (Nasdaq 100), EFA (developed markets outside North America) and AGG (US investment-grade bonds). They play two parts. They're the benchmarks, and they also hold the bond and international slices of the model portfolios, because the 97 companies are all US stocks. ETFs file no 10-Ks, so an ETF holding has prices but no filing text.
 
 **Ticker aliases.** `seeds/ticker_aliases.csv` maps old tickers to current ones, with the dates each mapping applies. Silver uses the mapping in effect on each transaction's trade date, because exchanges reassign retired tickers to other companies.
 
@@ -160,7 +161,7 @@ JNJ,2026-08-25,DIVIDEND,1.3
 
 ### 4. CRM extract
 
-JSON lines under `crm/<entity>/<business_date>/`, one file per entity: `clients`, `households`, `advisors`, `branches`. The first file holds every record. Later files hold only records that changed, each marked `upsert` or `delete`. Nested fields show `VARIANT` handling in bronze, and dbt snapshots keep the history in silver.
+JSON lines under `crm/<entity>/<business_date>/`, one file per entity: `clients`, `households`, `advisors`, `branches`. The first file holds every record. Later files hold only records that changed, each marked `upsert` or `delete`. Nested fields show `VARIANT` handling in bronze. Bronze keeps every file, so silver builds each record's history from them.
 
 ```json
 {"client_id":"CL-000123","household_id":"HH-00045","first_name":"Dana","last_name":"Whitfield",
@@ -368,7 +369,7 @@ JSON lines under `phone/calls/<business_date>/`, one record per recorded client 
 
 | Source | Key in silver | When the key repeats |
 |---|---|---|
-| CRM records | `client_id`, `household_id`, `advisor_id`, `branch_id` | The latest `updated_at` wins. Snapshots keep earlier values. |
+| CRM records | `client_id`, `household_id`, `advisor_id`, `branch_id` | The latest `updated_at` wins. The history tables keep earlier versions. |
 | Accounts | `account_number` | The latest file version, then the latest `updated_at` |
 | Positions | `business_date`, `account_number`, `ticker` | The latest file version |
 | Transactions | `transaction_id` | The latest file version |
@@ -407,6 +408,6 @@ Sources never send a missing value. Every planted problem is a value that's form
 | Problem | Safeguard |
 |---|---|
 | A format nobody anticipated | `not_null` on every cleaned column. Sources never omit a value, so a null after cleaning means no rule matched. |
-| A late or missing file | Source freshness, set to error. The flow stops before `dbt build`, and gold keeps the last complete day with its as-of date. |
+| A late or missing file | A dbt test that every batch source has a `LOADED` file for every trading day through the latest recorded close, set to error. The silver build fails, and gold keeps the last complete day with its as-of date. |
 | A file cut short | The load audit compares rows loaded with rows expected, and silver ignores any file it doesn't mark as loaded. |
 | A stalled stream | Source freshness every five minutes while streaming runs, set to warn. Gold stops moving but holds no bad data. |

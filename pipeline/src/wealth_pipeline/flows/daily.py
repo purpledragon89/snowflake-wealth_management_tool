@@ -7,7 +7,9 @@ Every task follows the same rules:
 - **No record contents in logs.** batch.py logs dates, paths, statuses and counts only.
 - **One batch run at a time.** daily_batch, catch_up and first_run hold the global concurrency
   limit wealth-batch, of one slot, while they write, and so do the command line's writes
-  (batch_lock.py). A manual rerun waits for a scheduled one.
+  (batch_lock.py). A second run waits for the first.
+- **Nothing is scheduled.** catch_up runs by hand before the project is used or demoed:
+  `uv run wealth catch-up`, or from the Prefect UI.
 - **Oldest date first, stopping at the first failure,** because each date's positions follow
   from the day before.
 """
@@ -104,6 +106,11 @@ def build_demo_today(settings: Settings) -> None:
 
 
 @task(**NO_RESULTS)
+def build_warehouse(settings: Settings, through: date) -> None:
+    dbt_runner.build_warehouse(settings, through)
+
+
+@task(**NO_RESULTS)
 def write_mappings(settings: Settings) -> dict[str, int]:
     return mappings.write(load_world(settings), settings.out_dir)
 
@@ -131,20 +138,32 @@ def run_date(batch: Batch, day: date) -> bool:
 
 @flow(name="daily_batch")
 def daily_batch(business_date: date | None = None) -> str:
-    """One business date, the demo's today by default. Also runnable by hand for any date."""
-    batch = batch_module.open_batch(Settings(), _flow_run_id())
+    """One business date, the demo's today by default, then the build. Runnable by hand for any date."""
+    settings = Settings()
+    batch = batch_module.open_batch(settings, _flow_run_id())
     try:
         with batch_lock():
             day = business_date or batch.demo_today()
-            return f"{day}: {'done' if run_date(batch, day) else 'not closed yet'}"
+            if not run_date(batch, day):
+                return f"{day}: not closed yet"
+            build_warehouse(settings, day)
+            return f"{day}: done"
     finally:
         batch_module.close_batch(batch)
 
 
 @flow(name="catch_up")
-def catch_up(through: date | None = None) -> list[str]:
-    """Every date after the last complete one, through the demo's today by default, oldest first."""
-    batch = batch_module.open_batch(Settings(), _flow_run_id())
+def catch_up(through: date | None = None, build: bool = True) -> list[str]:
+    """Brings the project up to date, run by hand before using or demoing it (build plan, step 12).
+
+    Loads every date after the last complete one, through the demo's today by default, oldest
+    first, then builds silver, its AI enrichment, gold and AML with their tests. The build runs
+    even when no date was pending, so a change to the models takes effect, and it's cheap: each
+    model takes only what's new. first_run passes build=False, because on a new account the build
+    waits for step 3.
+    """
+    settings = Settings()
+    batch = batch_module.open_batch(settings, _flow_run_id())
     try:
         with batch_lock():
             through = through or batch.demo_today()
@@ -154,6 +173,8 @@ def catch_up(through: date | None = None) -> list[str]:
                     break
                 done.append(day.isoformat())
             log.info("catch_up: %d dates through %s", len(done), through)
+            if build:
+                build_warehouse(settings, through)
             return done
     finally:
         batch_module.close_batch(batch)
@@ -186,4 +207,4 @@ def first_run(through: date | None = None) -> list[str]:
     finally:
         batch_module.close_batch(batch)
     build_demo_today(settings)
-    return catch_up(through=last)
+    return catch_up(through=last, build=False)

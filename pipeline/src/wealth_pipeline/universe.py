@@ -2,7 +2,8 @@
 
 The S&P 100 as it stood on 2026-09-09, the demo's today when the universe was set, plus four
 ETFs. Companies with two listed share classes appear once. A company is left out if it has no
-close for part of the history window (design plan, Part G; build plan, step 3).
+close for part of the history window (design plan, Part G; build plan, step 3). Each company carries
+its GICS sector, from Wikipedia's S&P 500 article at revision 1373104626 (step 3's build plan, step 1).
 """
 
 from __future__ import annotations
@@ -13,9 +14,14 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-COLUMNS = ["ticker", "cik", "company_name", "security_type", "asset_class", "share_class_note", "source", "as_of"]
+COLUMNS = ["ticker", "cik", "company_name", "security_type", "asset_class", "sector", "share_class_note", "source", "as_of"]
 SECURITY_TYPES = {"EQUITY", "ETF"}
 ASSET_CLASSES = {"US_EQUITY", "INTL_EQUITY", "BOND"}
+# The eleven GICS sectors. A company has one; an ETF holds many, so it has none.
+SECTORS = {
+    "Communication Services", "Consumer Discretionary", "Consumer Staples", "Energy", "Financials",
+    "Health Care", "Industrials", "Information Technology", "Materials", "Real Estate", "Utilities",
+}
 # Upper-case letters, with a hyphen before a share class, as Yahoo and the universe write BRK-B.
 TICKER = re.compile(r"[A-Z]{1,5}(-[A-Z])?")
 CIK = re.compile(r"\d{10}")
@@ -32,6 +38,7 @@ class Security:
     company_name: str
     security_type: str
     asset_class: str
+    sector: str | None
     share_class_note: str | None
     source: str
     as_of: date
@@ -77,6 +84,11 @@ def _parse_row(row: dict[str, str | None], where: str) -> Security:
         raise UniverseFileError(f"{where}: a company needs its CIK as ten digits")
     if security_type == "ETF" and cik is not None:
         raise UniverseFileError(f"{where}: an ETF files no 10-K, so it has no CIK")
+    sector = row["sector"] or None
+    if security_type == "EQUITY" and sector not in SECTORS:
+        raise UniverseFileError(f"{where}: a company needs one of the eleven GICS sectors, such as Health Care")
+    if security_type == "ETF" and sector is not None:
+        raise UniverseFileError(f"{where}: an ETF holds many sectors, so it has none")
     if not row["company_name"] or not row["source"]:
         raise UniverseFileError(f"{where}: the company name and source can't be empty")
     try:
@@ -89,6 +101,7 @@ def _parse_row(row: dict[str, str | None], where: str) -> Security:
         company_name=row["company_name"],
         security_type=security_type,
         asset_class=asset_class,
+        sector=sector,
         share_class_note=row["share_class_note"] or None,
         source=row["source"],
         as_of=as_of,

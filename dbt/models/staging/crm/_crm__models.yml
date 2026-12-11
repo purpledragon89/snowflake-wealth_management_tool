@@ -1,0 +1,232 @@
+# Staging views over bronze (README, Silver). A column's config.meta.pii is the PII tag value dbt sets
+# on it (build plan, step 6). Every cleaned column is tested: not_null where the source always
+# sends it, cleaned_when_sent where it may leave it out.
+version: 2
+models:
+- name: stg_crm__clients
+  description: CRM client records, one row per record per file, cleaned (spec, 4).
+  columns:
+  - name: client_id
+    data_tests:
+    - not_null
+  - name: household_id
+    data_tests:
+    - not_null
+  - name: first_name
+    data_tests:
+    - not_null
+  - name: last_name
+    data_tests:
+    - not_null
+  - name: date_of_birth
+    config:
+      meta:
+        pii: DATE_OF_BIRTH
+    data_tests:
+    - not_null
+  - name: tax_id
+    config:
+      meta:
+        pii: TAX_ID
+    data_tests:
+    - not_null
+  - name: email
+    data_tests:
+    - not_null
+  - name: phone
+    data_tests:
+    - not_null
+  - name: tax_filing_status
+    data_tests:
+    - not_null
+  - name: risk_score
+    data_tests:
+    - not_null
+  - name: risk_profile
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values:
+          - CONSERVATIVE
+          - MODERATE
+          - MODERATE_GROWTH
+          - GROWTH
+          - AGGRESSIVE
+  - name: risk_assessed_on
+    data_tests:
+    - not_null
+  - name: beneficiaries
+  - name: kyc_status
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values:
+          - verified
+          - pending
+          - expired
+  - name: kyc_verified_on
+    data_tests:
+    - cleaned_when_sent:
+        arguments:
+          bronze_table: crm_clients
+          sent: b.raw:kyc.verified_on
+  - name: advisor_id
+    data_tests:
+    - not_null
+  - name: op
+    data_tests:
+    - not_null
+    - &id001
+      accepted_values:
+        arguments:
+          values:
+          - upsert
+          - delete
+  - name: updated_at
+    data_tests:
+    - not_null
+  - name: _business_date
+    data_tests:
+    - not_null
+  - name: _file_version
+    data_tests:
+    - not_null
+- name: stg_crm__households
+  description: CRM household records, one row per record per file, cleaned (spec, 4).
+  columns:
+  - name: household_id
+    data_tests:
+    - not_null
+  - name: household_name
+    data_tests:
+    - not_null
+  - name: primary_advisor_id
+    data_tests:
+    - not_null
+  - name: branch_id
+    data_tests:
+    - not_null
+  - name: fee_tier
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values:
+          - TIER_1
+          - TIER_2
+          - TIER_3
+          - TIER_4
+  - name: op
+    data_tests:
+    - not_null
+    - *id001
+  - name: updated_at
+    data_tests:
+    - not_null
+  - name: _business_date
+    data_tests:
+    - not_null
+  - name: _file_version
+    data_tests:
+    - not_null
+- name: stg_crm__advisors
+  description: CRM advisor records, one row per record per file, cleaned (spec, 4).
+  columns:
+  - name: advisor_id
+    data_tests:
+    - not_null
+  - name: first_name
+    data_tests:
+    - not_null
+  - name: last_name
+    data_tests:
+    - not_null
+  - name: branch_id
+    data_tests:
+    - not_null
+  - name: hire_date
+    data_tests:
+    - not_null
+  - name: op
+    data_tests:
+    - not_null
+    - *id001
+  - name: updated_at
+    data_tests:
+    - not_null
+  - name: _business_date
+    data_tests:
+    - not_null
+  - name: _file_version
+    data_tests:
+    - not_null
+- name: stg_crm__branches
+  description: CRM branch records, one row per record per file, cleaned (spec, 4).
+  columns:
+  - name: branch_id
+    data_tests:
+    - not_null
+  - name: branch_name
+    data_tests:
+    - not_null
+  - name: city
+    data_tests:
+    - not_null
+  - name: state
+    data_tests:
+    - not_null
+  - name: op
+    data_tests:
+    - not_null
+    - *id001
+  - name: updated_at
+    data_tests:
+    - not_null
+  - name: _business_date
+    data_tests:
+    - not_null
+  - name: _file_version
+    data_tests:
+    - not_null
+- name: stg_crm__notes
+  description: CRM notes and emails, one row per note, parsed (spec, 10). The body is the original text; NOTES adds
+    the redacted copy.
+  columns:
+  - name: note_id
+    data_tests:
+    - not_null
+  - name: household_id
+    data_tests:
+    - not_null
+  - name: client_id
+  - name: advisor_id
+    data_tests:
+    - not_null
+  - name: channel
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values:
+          - meeting
+          - phone
+          - email_in
+          - email_out
+  - name: subject
+  - name: created_at
+    data_tests:
+    - not_null
+  - name: body
+    config:
+      meta:
+        pii: UNREDACTED_TEXT
+    data_tests:
+    - not_null
+  - name: _business_date
+    data_tests:
+    - not_null
+  - name: _file_version
+    data_tests:
+    - not_null

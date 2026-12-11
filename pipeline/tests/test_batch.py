@@ -151,13 +151,12 @@ def test_every_task_keeps_no_result_and_no_cache():
     assert daily.fetch_market.retry_delay_seconds == 1800
 
 
-def test_the_flows_and_schedule(monkeypatch):
-    from wealth_pipeline import batch_lock, serve
+def test_the_flows_and_the_batch_slot(monkeypatch):
+    # Nothing is scheduled any more: test_catch_up.py checks the served deployments.
+    from wealth_pipeline import batch_lock
     from wealth_pipeline.flows import daily
 
     assert {daily.daily_batch.name, daily.catch_up.name, daily.first_run.name} == {"daily_batch", "catch_up", "first_run"}
-    assert serve.SCHEDULE.cron == "0 7 * * 1-5"
-    assert serve.SCHEDULE.timezone == "America/Denver"
     assert batch_lock.BATCH_LIMIT == "wealth-batch"
 
 

@@ -1,0 +1,14 @@
+version: 2
+
+# Governance objects dbt reads but doesn't create. SECURITYADMIN creates them, because they read
+# the access mappings (README, Governance).
+sources:
+  - name: governance_audit
+    database: GOVERNANCE
+    schema: AUDIT
+    tables:
+      - name: mapped_households
+        identifier: MAPPED_HOUSEHOLDS
+        description: >-
+          Each household in ADVISOR_HOUSEHOLD with a primary advisor, and whether that advisor has a
+          branch in ADVISOR_BRANCH. IDs only. Created by snowflake/silver/mapped_households.sql.

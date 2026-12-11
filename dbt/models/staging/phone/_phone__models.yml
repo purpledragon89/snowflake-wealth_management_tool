@@ -1,0 +1,45 @@
+# Staging views over bronze (README, Silver). A column's config.meta.pii is the PII tag value dbt sets
+# on it (build plan, step 6). Every cleaned column is tested: not_null where the source always
+# sends it, cleaned_when_sent where it may leave it out.
+version: 2
+models:
+- name: stg_phone__calls
+  description: Recorded client calls, one row per call, parsed (spec, 14). The transcript is the original text;
+    CALLS adds the redacted copy.
+  columns:
+  - name: call_id
+    data_tests:
+    - not_null
+  - name: household_id
+    data_tests:
+    - not_null
+  - name: client_id
+  - name: advisor_id
+    data_tests:
+    - not_null
+  - name: direction
+    data_tests:
+    - not_null
+    - accepted_values:
+        arguments:
+          values:
+          - inbound
+          - outbound
+  - name: started_at
+    data_tests:
+    - not_null
+  - name: duration_seconds
+    data_tests:
+    - not_null
+  - name: transcript
+    config:
+      meta:
+        pii: UNREDACTED_TEXT
+    data_tests:
+    - not_null
+  - name: _business_date
+    data_tests:
+    - not_null
+  - name: _file_version
+    data_tests:
+    - not_null
